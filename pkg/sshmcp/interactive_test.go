@@ -3,6 +3,7 @@ package sshmcp
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,8 +58,8 @@ func TestInteractiveShell_NonBlockingRead(t *testing.T) {
 			t.Logf("stderr: %s", stderr)
 		}
 
-		// 如果没有更多数据，退出
-		if stdout == "" && stderr == "" {
+		// A non-blocking poll can be empty before the first response.
+		if strings.Contains(fullOutput, "Hello, World!") {
 			break
 		}
 
@@ -197,7 +198,7 @@ func TestInteractiveShell_RawMode(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Logf("Raw mode output: %s", stdout)
-	assert.Contains(t, stdout, "/home/cigar")
+	assert.Regexp(t, `(?m)^/[^\r\n]*`, stdout, "pwd should report an absolute POSIX path")
 
 	t.Log("✅ Raw mode test successful")
 }

@@ -198,12 +198,17 @@ func (s *Server) recordSessionHistory(session *sshmcp.Session, kind, input, outp
 	return ""
 }
 
-func (s *Server) handleConnectionClose(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleConnectionClose(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	connectionID := stringArg(args, "connection_id")
 	if connectionID == "" {
 		return terminalError(fmt.Errorf("connection_id is required"))
 	}
 	if strings.HasPrefix(connectionID, "serial-") {
+		unlock, err := s.terminals.LockConnection(ctx, connectionID)
+		if err != nil {
+			return terminalError(err)
+		}
+		defer unlock()
 		s.terminals.RemoveByConnection(connectionID)
 		if err := s.serialManager.Close(connectionID); err != nil {
 			return terminalError(err)
@@ -213,6 +218,11 @@ func (s *Server) handleConnectionClose(_ context.Context, _ *mcp.CallToolRequest
 		if err != nil {
 			return terminalError(err)
 		}
+		unlock, err := s.terminals.LockConnection(ctx, session.ID)
+		if err != nil {
+			return terminalError(err)
+		}
+		defer unlock()
 		s.terminals.RemoveByConnection(session.ID)
 		if err := s.sessionManager.RemoveSession(session.ID); err != nil {
 			return terminalError(err)
@@ -306,7 +316,7 @@ func (s *Server) handleConnectionHistory(_ context.Context, _ *mcp.CallToolReque
 	})
 }
 
-func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleTerminalOpen(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	if failure := checkRemotePath(args, "working_dir", true); failure != nil {
 		return failure, nil, nil
 	}
@@ -322,6 +332,11 @@ func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, a
 		if workingDir := stringArg(args, "working_dir"); workingDir != "" {
 			return terminalError(fmt.Errorf("working_dir is supported only for SSH terminals"))
 		}
+		unlock, err := s.terminals.LockConnection(ctx, connectionID)
+		if err != nil {
+			return terminalError(err)
+		}
+		defer unlock()
 		if existing := s.terminals.FindByConnection(connectionID); existing != nil {
 			if existing.Profile != profile {
 				return terminalError(fmt.Errorf("terminal %q is already open with profile %q; close it before reopening with %q", existing.ID, existing.Profile, profile))
@@ -342,6 +357,11 @@ func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, a
 	if err != nil {
 		return terminalError(err)
 	}
+	unlock, err := s.terminals.LockConnection(ctx, session.ID)
+	if err != nil {
+		return terminalError(err)
+	}
+	defer unlock()
 	connectionID = session.ID
 	if existing := s.terminals.FindByConnection(connectionID); existing != nil {
 		if existing.Profile != profile {
@@ -474,8 +494,17 @@ func (s *Server) handleTerminalView(_ context.Context, _ *mcp.CallToolRequest, a
 	})
 }
 
-func (s *Server) handleTerminalClose(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleTerminalClose(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	id := stringArg(args, "terminal_id")
+	entry, err := s.terminals.Get(id)
+	if err != nil {
+		return terminalError(err)
+	}
+	unlock, err := s.terminals.LockConnection(ctx, entry.ConnectionID)
+	if err != nil {
+		return terminalError(err)
+	}
+	defer unlock()
 	if err := s.terminals.Close(id); err != nil {
 		return terminalError(err)
 	}

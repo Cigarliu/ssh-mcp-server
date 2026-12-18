@@ -50,3 +50,11 @@ id_ed25519*
 config.local.yaml
 *.local.yaml
 config.yaml
+
+# Local writer coordination and interrupted transfers
+*.db.init.lock
+*.db.locks/
+*.yaml.lock
+*.log.lock
+.sshmcp-*.tmp
+.ruff_cache/

@@ -57,9 +57,9 @@ type SessionManager struct {
 // NewSessionManager creates a new session manager
 func NewSessionManager(config ManagerConfig) *SessionManager {
 	sm := &SessionManager{
-		sessions: sync.Map{}, pending: make(map[string]string),
-		config: config,
-		done:   make(chan struct{}),
+		pending: make(map[string]string),
+		config:  config,
+		done:    make(chan struct{}),
 	}
 
 	// 启动定期清理 goroutine

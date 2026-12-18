@@ -16,7 +16,7 @@ A stdio MCP server for AI clients that need SSH command execution, file transfer
 
 **Recommended: use a prebuilt archive from GitHub Releases.** Download the archive for your platform, extract it, and place `sshmcp` (`sshmcp.exe` on Windows) in a stable directory. Every archive contains the example configuration, both READMEs, and the license.
 
-Building from source requires Go `1.24.4` or newer:
+Building from source requires Go `1.25.0` or newer:
 
 ```bash
 git clone https://github.com/Cigarliu/ssh-mcp-server.git
@@ -107,7 +107,16 @@ state:
   database_path: "/absolute/path/to/sshmcp-state.db"
 ```
 
-SQLite uses WAL and a write wait so several MCP instances on the same machine can share state. The database contains connection parameters and execution history. Keep it in a protected local directory; never place it in OneDrive, Dropbox, a network share, or source control. `hosts` is only a one-time compatibility import source; SQLite owns subsequent state.
+SQLite uses WAL and a write wait so several MCP instances on the same machine can share state. The database contains connection parameters and execution history. Keep it in a protected local directory; never place it in OneDrive, Dropbox, a network share, or source control. On startup, missing `hosts` entries are imported from YAML. If a saved ID points to another target or uses different credentials, startup stops with a conflict. Use distinct IDs or separate absolute database paths for isolated projects. Shut down old instances before upgrading. Keep the database and companion lock files together.
+
+### Concurrent clients and file transfers
+
+- Use native paths for `local_path` and local keys. Use forward slashes for `remote_path` and POSIX `working_dir`, even from Windows. Avoid `..` in transfer and delete paths. Ambiguous Windows paths are rejected. Review corrections before retrying. Raw shell commands and interactive input retain their original semantics.
+- Overlapping first registrations of one ID produce one owner and an explicit conflict. Live sessions remain process-local. History includes an `instance_id`. A `history_warning` means the operation may already have run. Do not replay it just to recover history.
+- Transfers publish each completed file separately. New files default to private permissions. Replacement preserves ordinary destination permission bits where supported, but may change ownership or ACLs. Concurrent explicit overwrites use the last successful replacement. A failed directory transfer can leave previously completed files.
+- No-replace uploads require `hardlink@openssh.com`, overwrite uploads require `posix-rename@openssh.com`. A missing extension fails the operation. First-time config creation and local no-replace publication need hard-link support. Recursive transfers reject symlink entries. A killed process may leave a hidden `.sshmcp-*.tmp` file. Check that no transfer is active before removing it.
+
+See [QA.md](QA.md) for validation and reproduction steps.
 
 See [config.example.yaml](config.example.yaml) for all fields. See [SECURITY.md](SECURITY.md) for security reporting and credential handling.
 

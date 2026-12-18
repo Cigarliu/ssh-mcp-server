@@ -233,12 +233,15 @@ func TestSessionManager_AliasExists(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
-	session, err := sm.CreateSession(host, 22, username, authConfig, "prod")
+	session, err := sm.CreateSession(host, getTestPort(), username, authConfig, "prod")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session.ID)
@@ -272,12 +275,15 @@ func TestSessionManager_GetSessionByAlias(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
-	session, err := sm.CreateSession(host, 22, username, authConfig, "test-alias")
+	session, err := sm.CreateSession(host, getTestPort(), username, authConfig, "test-alias")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session.ID)
@@ -318,12 +324,15 @@ func TestSessionManager_GetSessionByIDOrAlias(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
-	session, err := sm.CreateSession(host, 22, username, authConfig, "multi")
+	session, err := sm.CreateSession(host, getTestPort(), username, authConfig, "multi")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session.ID)
@@ -421,19 +430,22 @@ func TestSessionManager_AliasConflict(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
 	// 创建第一个会话，别名为 "conflict"
-	session1, err := sm.CreateSession(host, 22, username, authConfig, "conflict")
+	session1, err := sm.CreateSession(host, getTestPort(), username, authConfig, "conflict")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session1.ID)
 
 	// 尝试创建同名别名的会话，应该失败
-	_, err = sm.CreateSession(host, 22, username, authConfig, "conflict")
+	_, err = sm.CreateSession(host, getTestPort(), username, authConfig, "conflict")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already in use by an active session")
 }
@@ -462,13 +474,16 @@ func TestSessionManager_AutoGenerateAlias(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
 	// 创建会话时不指定别名，应该自动生成
-	session1, err := sm.CreateSession(host, 22, username, authConfig, "")
+	session1, err := sm.CreateSession(host, getTestPort(), username, authConfig, "")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session1.ID)
@@ -478,9 +493,9 @@ func TestSessionManager_AutoGenerateAlias(t *testing.T) {
 	assert.Equal(t, "s1", session1.Alias, "First session should have alias 's1'")
 
 	// 再创建一个，应该生成 s2
-	session2, err := sm.CreateSession(host, 22, username, authConfig, "")
+	session2, err := sm.CreateSession(host, getTestPort(), username, authConfig, "")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session2.ID)
@@ -525,13 +540,16 @@ func TestSessionManager_ReconnectWithSameAlias(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
 	// 创建第一个会话，别名为 "rk3562"
-	session1, err := sm.CreateSession(host, 22, username, authConfig, "rk3562")
+	session1, err := sm.CreateSession(host, getTestPort(), username, authConfig, "rk3562")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 
@@ -541,7 +559,7 @@ func TestSessionManager_ReconnectWithSameAlias(t *testing.T) {
 	firstSessionID := session1.ID
 
 	// 尝试用相同的别名创建第二个会话（会话仍然活跃），应该失败
-	_, err = sm.CreateSession(host, 22, username, authConfig, "rk3562")
+	_, err = sm.CreateSession(host, getTestPort(), username, authConfig, "rk3562")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already in use by an active session")
 
@@ -550,7 +568,7 @@ func TestSessionManager_ReconnectWithSameAlias(t *testing.T) {
 	assert.NoError(t, err)
 
 	// 现在用相同的别名重新连接，应该成功
-	session2, err := sm.CreateSession(host, 22, username, authConfig, "rk3562")
+	session2, err := sm.CreateSession(host, getTestPort(), username, authConfig, "rk3562")
 	assert.NoError(t, err)
 	assert.NotNil(t, session2)
 	assert.Equal(t, "rk3562", session2.Alias)
@@ -584,13 +602,16 @@ func TestSessionManager_ReconnectUnhealthySession(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
 	// 创建第一个会话
-	session1, err := sm.CreateSession(host, 22, username, authConfig, "unhealthy-test")
+	session1, err := sm.CreateSession(host, getTestPort(), username, authConfig, "unhealthy-test")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 
@@ -608,7 +629,7 @@ func TestSessionManager_ReconnectUnhealthySession(t *testing.T) {
 	assert.False(t, isHealthy, "Session should be unhealthy after closing SSH client")
 
 	// 尝试用相同的别名重新连接，应该自动清理旧会话并创建新会话
-	session2, err := sm.CreateSession(host, 22, username, authConfig, "unhealthy-test")
+	session2, err := sm.CreateSession(host, getTestPort(), username, authConfig, "unhealthy-test")
 	assert.NoError(t, err, "Should be able to reconnect with same alias when session is unhealthy")
 	assert.NotNil(t, session2)
 	assert.Equal(t, "unhealthy-test", session2.Alias)
@@ -645,13 +666,16 @@ func TestSessionManager_IsSessionHealthy(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
 	// 创建会话
-	session, err := sm.CreateSession(host, 22, username, authConfig, "health-check")
+	session, err := sm.CreateSession(host, getTestPort(), username, authConfig, "health-check")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session.ID)
@@ -693,13 +717,16 @@ func TestSessionManager_GetSessionByAliasWithHealthCheck(t *testing.T) {
 		Password: getEnvOrDefault("SSHMCP_TEST_SSH_PASSWORD", ""),
 	}
 
-	host := getEnvOrDefault("SSHMCP_TEST_SSH_HOST", "")
+	host := getTestHost()
+	if host == "" {
+		t.Skip("set SSHMCP_TEST_SSH_HOST for SSH integration")
+	}
 	username := getEnvOrDefault("SSHMCP_TEST_SSH_USER", "")
 
 	// 创建会话
-	session, err := sm.CreateSession(host, 22, username, authConfig, "health-alias")
+	session, err := sm.CreateSession(host, getTestPort(), username, authConfig, "health-alias")
 	if err != nil {
-		t.Skipf("Skipping test: SSH connection failed: %v", err)
+		t.Fatalf("SSH connection failed: %v", err)
 		return
 	}
 	defer sm.RemoveSession(session.ID)

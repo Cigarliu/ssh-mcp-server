@@ -125,3 +125,27 @@ func TestSessionEncodesBinaryAndReportsTimeout(t *testing.T) {
 		t.Fatalf("expected timeout state, got %+v", result)
 	}
 }
+
+func TestRingSnapshotCannotMissNextChange(t *testing.T) {
+	ring := newByteRing(4)
+	before := ring.snapshot(0, 4)
+	ring.append([]byte("abcdef"))
+	select {
+	case <-before.changed:
+	default:
+		t.Fatal("snapshot did not observe the next write")
+	}
+	after := ring.snapshot(0, 4)
+	if after.end != 6 || after.lost != 2 || after.from != 2 || string(after.data) != "cdef" {
+		t.Fatalf("wrong offsets: %+v", after)
+	}
+}
+
+func TestInvalidWaitDoesNotWrite(t *testing.T) {
+	writer := &hookWriter{}
+	session, _ := newPipeSession(t, 64, writer)
+	_, err := session.Interact(t.Context(), InteractRequest{Input: []byte("command"), Wait: Wait{Kind: WaitUntil}})
+	if err == nil || len(writer.writes) != 0 {
+		t.Fatal("invalid wait accepted or input sent before validation")
+	}
+}
