@@ -9,7 +9,14 @@ on:
 jobs:
 
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
     - uses: actions/checkout@v4
 
@@ -19,6 +26,7 @@ jobs:
         go-version-file: go.mod
 
     - name: Verify module files
+      shell: bash
       run: |
         go mod tidy
         git diff --exit-code -- go.mod go.sum
@@ -29,5 +37,16 @@ jobs:
     - name: Vet
       run: go vet ./...
 
-    - name: Test
-      run: go test -race ./...
+    - name: Test with the race detector
+      if: runner.os == 'Linux'
+      run: go test -race -count=1 ./...
+
+    - name: Native Windows tests
+      if: runner.os == 'Windows'
+      run: go test -count=1 ./...
+
+    - name: Multi-process and recursive I/O stress
+      if: runner.os == 'Linux'
+      env:
+        SSHMCP_STRESS: '1'
+      run: go test -count=1 -timeout=6m -run 'TestSimultaneousFirstStart|TestMultiProcessState|TestDirectoryRoundTrip' ./cmd/server ./internal/state ./pkg/sshmcp
