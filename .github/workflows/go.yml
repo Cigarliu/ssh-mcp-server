@@ -45,6 +45,10 @@ jobs:
       if: runner.os == 'Windows'
       run: go test -count=1 ./...
 
+    - name: Repeat Windows publication and path tests
+      if: runner.os == 'Windows'
+      run: go test -count=5 -run 'TestConcurrentPublish|TestRemotePathsOnWire' ./pkg/sshmcp
+
     - name: Multi-process and recursive I/O stress
       if: runner.os == 'Linux'
       env:

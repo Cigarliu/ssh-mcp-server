@@ -13,6 +13,7 @@ import (
 
 	"github.com/cigar/sshmcp/internal/fileio"
 	"github.com/google/uuid"
+	"github.com/pkg/sftp"
 )
 
 // The SFTP client supports parallel operations. Track activity for idle
@@ -183,9 +184,32 @@ func (s *Session) uploadOne(src *os.File, dest string, overwrite bool) (int64, e
 		return n, err
 	}
 	if overwrite {
-		return n, c.PosixRename(tmp, dest)
+		return n, replaceRemote(c, tmp, dest)
 	}
 	return n, c.Link(tmp, dest)
+}
+
+// Windows SFTP servers may report SSH_FX_FAILURE when simultaneous
+// replacements contend for a handle. Only retry the final rename after a
+// negative acknowledgement and confirmation the staged file still exists.
+type remoteRenamer interface {
+	PosixRename(string, string) error
+	Lstat(string) (os.FileInfo, error)
+}
+
+func replaceRemote(c remoteRenamer, tmp, dest string) error {
+	for attempt := 0; ; attempt++ {
+		err := c.PosixRename(tmp, dest)
+		var status *sftp.StatusError
+		if attempt >= 5 || !errors.As(err, &status) || status.FxCode() != sftp.ErrSSHFxFailure {
+			return err
+		}
+		info, checkErr := c.Lstat(tmp)
+		if checkErr != nil || !info.Mode().IsRegular() {
+			return err
+		}
+		time.Sleep((10 * time.Millisecond) << attempt)
+	}
 }
 
 func (s *Session) DownloadFile(remote, local string, createDirs, overwrite bool) (*FileTransferResult, error) {

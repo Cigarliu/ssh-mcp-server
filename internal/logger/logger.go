@@ -1,13 +1,13 @@
 package logger
 
 import (
-	"github.com/cigar/sshmcp/internal/fileio"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/cigar/sshmcp/internal/fileio"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )

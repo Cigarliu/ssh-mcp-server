@@ -2,12 +2,12 @@ package sshmcp
 
 import (
 	"fmt"
-	"github.com/cigar/sshmcp/internal/fileio"
 	"os"
 	"regexp"
 	"sync"
 	"time"
 
+	"github.com/cigar/sshmcp/internal/fileio"
 	"github.com/cigar/sshmcp/internal/state"
 	"github.com/rs/zerolog"
 	"gopkg.in/yaml.v3"

@@ -1,13 +1,17 @@
 package sshmcp
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // initTestLogger 创建一个用于测试的 logger
@@ -436,4 +440,30 @@ func TestHostManager_FormatHostList(t *testing.T) {
 		assert.Contains(t, output, "staging.example.com:2222")
 		assert.Contains(t, output, "Auth: private key")
 	})
+}
+
+func TestLegacyManagersMergeFromDisk(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("logging:\n  level: info\n"), 0600))
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		manager := NewHostManager(nil, file, initTestLogger())
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := manager.SaveHost(fmt.Sprintf("lab%d", i), HostConfig{Host: "test", Username: "u"}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	var cfg struct {
+		Hosts   map[string]HostConfig
+		Logging map[string]string
+	}
+	require.NoError(t, yaml.Unmarshal(data, &cfg))
+	require.Len(t, cfg.Hosts, 12)
+	require.Equal(t, "info", cfg.Logging["level"])
 }

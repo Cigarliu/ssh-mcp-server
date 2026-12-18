@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/cigar/sshmcp/internal/fileio"
-	"github.com/google/uuid"
 	"io"
 	"net/url"
 	"os"
@@ -15,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cigar/sshmcp/internal/fileio"
+	"github.com/google/uuid"
 	"modernc.org/sqlite"
 )
 
