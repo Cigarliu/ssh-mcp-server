@@ -1,6 +1,7 @@
 package sshmcp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,9 @@ import (
 // cleanup, but don't hold the session metadata lock across network I/O.
 func (s *Session) beginFiles(p string) error {
 	if err := ValidateRemotePath(p); err != nil {
+		return err
+	}
+	if err := s.ensureFiles(); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -131,20 +135,27 @@ func (s *Session) UploadFile(local, remote string, createDirs, overwrite bool) (
 // Only publish closed, complete files. Never emulate no-replace with a
 // Stat/Create pair, or emulate POSIX rename by first deleting the target.
 func (s *Session) uploadOne(src *os.File, dest string, overwrite bool) (int64, error) {
-	c := s.SFTPClient
-	extension := "hardlink@openssh.com"
-	if overwrite {
-		extension = "posix-rename@openssh.com"
-	}
-	if _, ok := c.HasExtension(extension); !ok {
-		return 0, fmt.Errorf("atomic upload requires server extension %s", extension)
-	}
 	info, err := src.Stat()
 	if err != nil {
 		return 0, err
 	}
 	if !info.Mode().IsRegular() {
 		return 0, fmt.Errorf("not a regular source file")
+	}
+	return s.publish(context.Background(), src, info.Size(), dest, overwrite, "")
+}
+
+func (s *Session) publish(ctx context.Context, src io.Reader, size int64, dest string, overwrite bool, expected string) (int64, error) {
+	c := s.SFTPClient
+	ext := "hardlink@openssh.com"
+	if overwrite {
+		ext = "posix-rename@openssh.com"
+	}
+	if _, ok := c.HasExtension(ext); !ok {
+		return 0, fmt.Errorf("atomic upload requires server extension %s", ext)
+	}
+	if err := s.checkSize(size); err != nil {
+		return 0, err
 	}
 	mode := os.FileMode(0600)
 	if old, err := c.Lstat(dest); err == nil {
@@ -166,9 +177,9 @@ func (s *Session) uploadOne(src *os.File, dest string, overwrite bool) (int64, e
 	defer c.Remove(tmp)
 	var n int64
 	if err = dst.Chmod(0600); err == nil {
-		n, err = io.Copy(dst, src)
+		n, err = s.copyFile(ctx, dst, src, size)
 	}
-	if err == nil && n != info.Size() {
+	if err == nil && n != size {
 		err = fmt.Errorf("source size changed during upload")
 	}
 	if err == nil && mode != 0600 {
@@ -182,6 +193,19 @@ func (s *Session) uploadOne(src *os.File, dest string, overwrite bool) (int64, e
 	}
 	if err != nil {
 		return n, err
+	}
+	unlock, e := s.lockPaths(dest)
+	if e != nil {
+		return n, e
+	}
+	defer unlock()
+	if err = ctx.Err(); err != nil {
+		return n, err
+	}
+	if expected != "" {
+		if e := s.compare(dest, expected); e != nil {
+			return n, e
+		}
 	}
 	if overwrite {
 		return n, replaceRemote(c, tmp, dest)
@@ -296,7 +320,7 @@ func (s *Session) downloadEntry(root *os.Root, local, remote string, info os.Fil
 	var n int64
 	err = fileio.Publish(root, local, mode, overwrite, func(dst *os.File) error {
 		var err error
-		n, err = io.Copy(dst, src)
+		n, err = s.copyFile(context.Background(), dst, src, info.Size())
 		if err == nil && n != info.Size() {
 			return fmt.Errorf("remote size changed during download")
 		}
@@ -321,6 +345,9 @@ func formatBytes(bytes float64) string {
 
 // ListDirectory lists the contents of a remote directory
 func (s *Session) ListDirectory(remotePath string, recursive bool) ([]FileInfo, error) {
+	return s.ListPage(remotePath, recursive, 0, 0)
+}
+func (s *Session) ListPage(remotePath string, recursive bool, skip, limit int) ([]FileInfo, error) {
 	if err := s.beginFiles(remotePath); err != nil {
 		return nil, err
 	}
@@ -330,6 +357,7 @@ func (s *Session) ListDirectory(remotePath string, recursive bool) ([]FileInfo, 
 
 	if recursive {
 		// 递归列出
+		remotePath = path.Clean(remotePath)
 		walker := s.SFTPClient.Walk(remotePath)
 		for walker.Step() {
 			if err := walker.Err(); err != nil {
@@ -345,13 +373,20 @@ func (s *Session) ListDirectory(remotePath string, recursive bool) ([]FileInfo, 
 			}
 
 			fileInfo := FileInfo{
-				Name:     path.Base(current),
+				Name:     strings.TrimPrefix(current, strings.TrimRight(remotePath, "/")+"/"),
 				Type:     getFileType(info),
 				Size:     info.Size(),
 				Mode:     info.Mode().String(),
 				Modified: info.ModTime(),
 			}
+			if skip > 0 {
+				skip--
+				continue
+			}
 			files = append(files, fileInfo)
+			if limit > 0 && len(files) >= limit {
+				break
+			}
 		}
 	} else {
 		// 非递归列出
@@ -368,7 +403,14 @@ func (s *Session) ListDirectory(remotePath string, recursive bool) ([]FileInfo, 
 				Mode:     entry.Mode().String(),
 				Modified: entry.ModTime(),
 			}
+			if skip > 0 {
+				skip--
+				continue
+			}
 			files = append(files, fileInfo)
+			if limit > 0 && len(files) >= limit {
+				break
+			}
 		}
 	}
 
@@ -394,6 +436,12 @@ func (s *Session) MakeDirectory(remotePath string, recursive bool, mode os.FileM
 	defer s.endIO()
 
 	if recursive {
+		if info, err := s.SFTPClient.Lstat(remotePath); err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("not a directory")
+			}
+			return nil
+		}
 		if err := s.SFTPClient.MkdirAll(remotePath); err != nil {
 			return err
 		}
@@ -418,6 +466,11 @@ func (s *Session) RemoveFile(remotePath string, recursive bool) error {
 		return fmt.Errorf("refusing to delete root or current directory")
 	}
 	remotePath = strings.TrimRight(remotePath, "/")
+	unlock, err := s.lockPaths(remotePath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	info, err := s.SFTPClient.Lstat(remotePath)
 	if err != nil {
 		return fmt.Errorf("stat remote path: %w", err)

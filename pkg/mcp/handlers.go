@@ -7,7 +7,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/cigar/sshmcp/pkg/sshmcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,78 +30,6 @@ func formatBytes(bytes float64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", bytes/float64(div), "KMGTPE"[exp])
-}
-
-// handleSSHExec executes a single, independent command on an active connection.
-func (s *Server) handleSSHExec(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
-	connectionID := stringArg(args, "connection_id")
-	command := stringArg(args, "command")
-	timeoutVal, _ := args["timeout"].(float64)
-	if failure := checkRemotePath(args, "working_dir", true); failure != nil {
-		return failure, nil, nil
-	}
-	workingDir := stringArg(args, "working_dir")
-	maxOutputCharsVal, _ := args["max_output_chars"].(float64)
-
-	session, err := s.sessionManager.GetSessionByIDOrAlias(connectionID)
-	if err != nil {
-		return &mcp.CallToolResult{
-			Content: textContent(fmt.Sprintf("Connection not found: %v\nHint: Use connection_list to see active connections", err)),
-			IsError: true,
-		}, nil, nil
-	}
-
-	timeout := 30 * time.Second
-	if timeoutVal > 0 {
-		timeout = time.Duration(timeoutVal) * time.Second
-	}
-
-	var result *sshmcp.CommandResult
-	if workingDir != "" {
-		result, err = session.ExecuteCommandWithWorkingDir(command, workingDir, timeout)
-	} else {
-		result, err = session.ExecuteCommand(command, timeout)
-	}
-	if err != nil {
-		message := fmt.Sprintf("Command execution failed: %v", err)
-		if warning := s.recordSessionHistory(session, "exec", command, err.Error(), "error", nil); warning != "" {
-			message += "\n" + warning
-		}
-		return &mcp.CallToolResult{Content: textContent(message), IsError: true}, nil, nil
-	}
-
-	exitCode := result.ExitCode
-	state := "success"
-	if exitCode != 0 {
-		state = "failed"
-	}
-	warning := s.recordSessionHistory(session, "exec", command, result.Stdout+result.Stderr, state, &exitCode)
-
-	stdout, stderr, truncated := truncateCommandOutput(result.Stdout, result.Stderr, boundedOutputLimit(maxOutputCharsVal))
-	output := fmt.Sprintf("Exit Code: %d\n\n", exitCode)
-	if stdout != "" {
-		output += fmt.Sprintf("STDOUT:\n%s\n\n", stdout)
-	}
-	if stderr != "" {
-		output += fmt.Sprintf("STDERR:\n%s\n\n", stderr)
-	}
-	output += fmt.Sprintf("Execution Time: %s", result.ExecutionTime)
-	if truncated {
-		output += fmt.Sprintf("\nOutput truncated to %d characters. Narrow the remote command to inspect more.", boundedOutputLimit(maxOutputCharsVal))
-	}
-
-	payload := map[string]any{
-		"exit_code":      exitCode,
-		"stdout":         stdout,
-		"stderr":         stderr,
-		"execution_time": result.ExecutionTime,
-		"truncated":      truncated,
-	}
-	if warning != "" {
-		payload["history_warning"] = warning
-		output += "\n" + warning
-	}
-	return &mcp.CallToolResult{Content: textContent(output)}, payload, nil
 }
 
 func truncateCommandOutput(stdout, stderr string, limit int) (string, string, bool) {
@@ -151,7 +78,7 @@ func terminalDimension(name string, value float64, defaultValue, maximum uint16)
 }
 
 func (s *Server) activeSSHSession(connectionID string) (*sshmcp.Session, *mcp.CallToolResult) {
-	session, err := s.sessionManager.GetSessionByIDOrAlias(connectionID)
+	session, err := s.resolve(connectionID)
 	if err != nil {
 		return nil, &mcp.CallToolResult{
 			Content: textContent(fmt.Sprintf("Connection not found: %v\nHint: Use connection_list to see active connections", err)),
@@ -162,10 +89,10 @@ func (s *Server) activeSSHSession(connectionID string) (*sshmcp.Session, *mcp.Ca
 }
 
 // handleSFTPTransfer performs one upload or download through a unified connection_id.
-func (s *Server) handleSFTPTransfer(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleSFTPTransfer(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	operation := stringArg(args, "operation")
-	if operation != "upload" && operation != "download" {
-		return &mcp.CallToolResult{Content: textContent("operation must be upload or download"), IsError: true}, nil, nil
+	if operation != "upload" && operation != "download" && operation != "sync" {
+		return &mcp.CallToolResult{Content: textContent("operation must be upload, download or sync"), IsError: true}, nil, nil
 	}
 	if failure := checkRemotePath(args, "remote_path", false); failure != nil {
 		return failure, nil, nil
@@ -183,7 +110,17 @@ func (s *Server) handleSFTPTransfer(_ context.Context, _ *mcp.CallToolRequest, a
 	}
 	remotePath := stringArg(args, "remote_path")
 
+	if operation != "sync" && hasAnyArg(args, "dry_run", "exclude", "delete_extra", "plan_revision", "strategy") {
+		return terminalError(fmt.Errorf("sync options require operation=sync"))
+	}
 	switch operation {
+	case "sync":
+		var o sshmcp.SyncOptions
+		if err := decodeArgs(args, &o); err != nil {
+			return terminalError(err)
+		}
+		result, e := session.Sync(ctx, localPath, remotePath, o)
+		return report(result, e)
 	case "upload":
 		result, err := session.UploadFile(localPath, remotePath, createDirs, overwrite)
 		if err != nil {
@@ -198,7 +135,7 @@ func (s *Server) handleSFTPTransfer(_ context.Context, _ *mcp.CallToolRequest, a
 		return sftpTransferResult("Download", localPath, remotePath, result), nil, nil
 	}
 
-	return &mcp.CallToolResult{Content: textContent("operation must be upload or download"), IsError: true}, nil, nil
+	return &mcp.CallToolResult{Content: textContent("operation must be upload, download or sync"), IsError: true}, nil, nil
 }
 
 func sftpTransferResult(operation, localPath, remotePath string, result *sshmcp.FileTransferResult) *mcp.CallToolResult {
@@ -219,8 +156,8 @@ func sftpTransferResult(operation, localPath, remotePath string, result *sshmcp.
 // handleSFTPManage performs one task-oriented remote path operation.
 func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	operation := stringArg(args, "operation")
-	if operation != "list" && operation != "mkdir" && operation != "delete" {
-		return &mcp.CallToolResult{Content: textContent("operation must be list, mkdir, or delete"), IsError: true}, nil, nil
+	if operation != "stat" && operation != "rename" && operation != "list" && operation != "mkdir" && operation != "delete" {
+		return &mcp.CallToolResult{Content: textContent("expected list, stat, mkdir, rename, or delete"), IsError: true}, nil, nil
 	}
 	if failure := checkRemotePath(args, "remote_path", operation == "list"); failure != nil {
 		return failure, nil, nil
@@ -232,32 +169,36 @@ func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, arg
 
 	remotePath := stringArg(args, "remote_path")
 	switch operation {
+	case "stat":
+		info, e := session.GetFileInfo(remotePath)
+		if e != nil {
+			return terminalError(e)
+		}
+		return terminalJSON(info)
+	case "rename":
+		if fail := checkRemotePath(args, "destination", false); fail != nil {
+			return fail, nil, nil
+		}
+		dest := stringArg(args, "destination")
+		if e := session.Rename(remotePath, dest); e != nil {
+			return terminalError(e)
+		}
+		return terminalJSON(map[string]any{"renamed": true, "destination": dest})
 	case "list":
 		if remotePath == "" {
 			remotePath = "/"
 		}
-		files, err := session.ListDirectory(remotePath, boolArgDefault(args, "recursive", false))
+		limit := directoryEntryLimit(numberArg(args, "limit"))
+		offset := intArg(args, "offset", 0)
+		files, err := session.ListPage(remotePath, boolArgDefault(args, "recursive", false), offset, limit+1)
 		if err != nil {
-			return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("List directory failed: %v", err)), IsError: true}, nil, nil
+			return terminalError(err)
 		}
-		limitValue, _ := args["limit"].(float64)
-		limit := directoryEntryLimit(limitValue)
 		truncated := len(files) > limit
 		if truncated {
 			files = files[:limit]
 		}
-		output := fmt.Sprintf("Directory listing for: %s\nShowing %d entries\n\n", remotePath, len(files))
-		for _, file := range files {
-			output += fmt.Sprintf("- %s (%s, %d bytes)\n", file.Name, file.Type, file.Size)
-		}
-		if truncated {
-			output += fmt.Sprintf("\nResult truncated to %d entries. List a narrower path to inspect more.", limit)
-		}
-		output, outputTruncated := truncateText(output, defaultMaxOutputChars)
-		if outputTruncated {
-			output += fmt.Sprintf("\nOutput truncated to %d characters. List a narrower path to inspect more.", defaultMaxOutputChars)
-		}
-		return &mcp.CallToolResult{Content: textContent(output)}, nil, nil
+		return terminalJSON(map[string]any{"entries": files, "next_offset": offset + len(files), "truncated": truncated})
 	case "mkdir":
 		if remotePath == "" {
 			return &mcp.CallToolResult{Content: textContent("remote_path is required for mkdir"), IsError: true}, nil, nil
@@ -280,7 +221,7 @@ func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, arg
 		return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Deleted: %s", remotePath))}, nil, nil
 	}
 
-	return &mcp.CallToolResult{Content: textContent("operation must be list, mkdir, or delete"), IsError: true}, nil, nil
+	return &mcp.CallToolResult{Content: textContent("expected list, stat, mkdir, rename, or delete"), IsError: true}, nil, nil
 }
 
 func directoryMode(value string) (os.FileMode, error) {

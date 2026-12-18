@@ -1,9 +1,7 @@
 package sshmcp
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -113,14 +111,7 @@ func (s *Session) CreateShellWithConfig(term string, rows, cols uint16, config *
 		return nil, fmt.Errorf("start shell: %w", err)
 	}
 
-	// 初始化环形缓冲区（默认 10000 行）
-	bufferSize := 10000
-	if config.BufferSize > 0 {
-		bufferSize = config.BufferSize
-	}
-
 	done := make(chan struct{})
-	heartbeatDone := make(chan struct{})
 	keepaliveDone := make(chan struct{})
 
 	// Create terminal capturer for snapshot support
@@ -142,27 +133,29 @@ func (s *Session) CreateShellWithConfig(term string, rows, cols uint16, config *
 			Rows: rows,
 			Cols: cols,
 		},
-		OutputBuffer:     NewCircularBuffer(bufferSize),
-		BufferSize:       bufferSize,
 		TerminalCapturer: termCapturer,
 		LastKeepAlive:    time.Now(),
 		KeepAliveFails:   0,
 		IsActive:         true,
 		done:             done,
-		heartbeatDone:    heartbeatDone,
 		keepaliveDone:    keepaliveDone,
 	}
 	shellSession.Terminal = terminal.New(stdout, stdin, terminal.Config{
 		BufferSize: terminal.DefaultBufferSize,
 		Screen:     termCapturer,
-		OnData:     shellSession.appendLegacyOutput,
 	})
 
 	s.ShellSession = shellSession
 	s.State = SessionStateActive
 
 	// 启动 SSH Keepalive goroutine（层 2 保活）
-	go shellSession.startSSHKeepAlive()
+	interval := s.policy.KeepAlive
+	if interval == 0 {
+		interval = 30 * time.Second
+	}
+	if interval > 0 {
+		go shellSession.startSSHKeepAlive(interval)
+	}
 
 	// SSH protocol keepalives are sufficient. Writing ANSI heartbeat bytes here
 	// would pollute the model-facing terminal transcript.
@@ -242,70 +235,14 @@ func extractCurrentDir(output string) string {
 
 // ReadOutput reads output from the shell with timeout
 func (ss *SSHShellSession) ReadOutput(timeout time.Duration) (string, string, error) {
-	if ss.Terminal != nil {
-		deadline := time.Now().Add(timeout)
-		for {
-			stdout, stderr, err := ss.ReadOutputNonBlocking(0)
-			if err != nil || stdout != "" || stderr != "" || timeout <= 0 || !time.Now().Before(deadline) {
-				return stdout, stderr, err
-			}
-			time.Sleep(10 * time.Millisecond)
+	deadline := time.Now().Add(timeout)
+	for {
+		stdout, stderr, err := ss.ReadOutputNonBlocking(0)
+		if err != nil || stdout != "" || stderr != "" || timeout <= 0 || !time.Now().Before(deadline) {
+			return stdout, stderr, err
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
-
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
-
-	if ss.Stdout == nil || ss.Stderr == nil {
-		return "", "", fmt.Errorf("stdout/stderr is not available")
-	}
-
-	// 创建缓冲区
-	var stdoutBuf, stderrBuf bytes.Buffer
-	done := make(chan error, 2)
-
-	// 读取 stdout
-	go func() {
-		_, err := io.Copy(&stdoutBuf, ss.Stdout)
-		done <- err
-	}()
-
-	// 读取 stderr
-	go func() {
-		_, err := io.Copy(&stderrBuf, ss.Stderr)
-		done <- err
-	}()
-
-	// 等待结果或超时
-	var stdoutErr, stderrErr error
-	timeoutChan := time.After(timeout)
-
-	for i := 0; i < 2; i++ {
-		select {
-		case err := <-done:
-			if i == 0 {
-				stdoutErr = err
-			} else {
-				stderrErr = err
-			}
-		case <-timeoutChan:
-			stdoutStr := stdoutBuf.String()
-			stderrStr := stderrBuf.String()
-			// 更新状态
-			ss.LastReadTime = time.Now()
-			ss.hasUnreadData = stdoutBuf.Len() > 0 || stderrBuf.Len() > 0
-			return stdoutStr, stderrStr, nil
-		}
-	}
-
-	stdoutStr := stdoutBuf.String()
-	stderrStr := stderrBuf.String()
-
-	// 更新状态
-	ss.LastReadTime = time.Now()
-	ss.hasUnreadData = false
-
-	return stdoutStr, stderrStr, fmt.Errorf("stdout: %v, stderr: %v", stdoutErr, stderrErr)
 }
 
 // Resize changes the terminal window size
@@ -348,13 +285,6 @@ func (ss *SSHShellSession) Close() error {
 	}
 	if ss.Terminal != nil {
 		ss.Terminal.Close()
-	}
-
-	select {
-	case <-ss.heartbeatDone:
-		// Already closed
-	default:
-		close(ss.heartbeatDone)
 	}
 
 	select {
@@ -424,25 +354,12 @@ func (ss *SSHShellSession) ReadOutputNonBlocking(timeout time.Duration) (string,
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 
-	if ss.OutputBuffer == nil {
-		return "", "", fmt.Errorf("output buffer is not available")
+	if ss.Terminal == nil {
+		return "", "", fmt.Errorf("terminal unavailable")
 	}
-
-	// 从 OutputBuffer 读取所有未读的数据
-	lines := ss.OutputBuffer.ReadAllUnread()
-
-	// 将行连接成字符串（使用换行符）
-	var stdoutBuf, stderrBuf bytes.Buffer
-
-	// 分离 stdout 和 stderr（简单假设：没有真正的stderr分离）
-	for _, line := range lines {
-		stdoutBuf.WriteString(line)
-		stdoutBuf.WriteString("\n")
-	}
-
-	stdoutStr := stdoutBuf.String()
-	stderrStr := stderrBuf.String()
-
+	data, next := ss.Terminal.ReadFromOffset(ss.readOffset)
+	ss.readOffset = next
+	stdoutStr, stderrStr := string(data), ""
 	// 根据 ANSIMode 处理输出
 	if ss.Config != nil {
 		switch ss.Config.ANSIMode {
@@ -454,7 +371,6 @@ func (ss *SSHShellSession) ReadOutputNonBlocking(timeout time.Duration) (string,
 
 	// 更新状态
 	ss.LastReadTime = time.Now()
-	ss.hasUnreadData = false
 
 	// 尝试从输出中提取当前目录
 	if stdoutStr != "" {
@@ -558,7 +474,7 @@ func (ss *SSHShellSession) GetStatus() *ShellStatus {
 
 	// 复制需要的数据
 	currentDir := ss.currentDir
-	hasUnreadData := ss.hasUnreadData
+
 	lastReadTime := ss.LastReadTime
 	lastWriteTime := ss.LastWriteTime
 	terminalType := ss.TerminalInfo.Term
@@ -567,8 +483,11 @@ func (ss *SSHShellSession) GetStatus() *ShellStatus {
 	ansiMode := ss.Config.ANSIMode.String()
 	mode := ss.Config.Mode
 	isActive := ss.IsActive
-	bufferUsed := ss.OutputBuffer.GetCount()
-	bufferTotal := ss.OutputBuffer.GetCapacity()
+	bufferUsed, bufferTotal := 0, terminal.DefaultBufferSize
+	if ss.Terminal != nil {
+		st := ss.Terminal.Status()
+		bufferUsed = int(st.EndOffset - max(st.StartOffset, ss.readOffset))
+	}
 	lastKeepAlive := ss.LastKeepAlive
 	keepaliveFails := ss.KeepAliveFails
 
@@ -578,7 +497,7 @@ func (ss *SSHShellSession) GetStatus() *ShellStatus {
 	status := &ShellStatus{
 		IsActive:        isActive && ss.IsAlive(),
 		CurrentDir:      currentDir,
-		HasUnreadOutput: hasUnreadData || bufferUsed > 0,
+		HasUnreadOutput: bufferUsed > 0,
 		LastReadTime:    lastReadTime,
 		LastWriteTime:   lastWriteTime,
 		TerminalType:    terminalType,
@@ -604,33 +523,9 @@ func (ss *SSHShellSession) GetStatus() *ShellStatus {
 	return status
 }
 
-// startOutputReader is retained for package-internal legacy callers. Terminal owns
-// the stdout reader, so starting another reader would race and corrupt ordering.
-func (ss *SSHShellSession) startOutputReader() {
-}
-
-// appendLegacyOutput keeps the deprecated line buffer available without making
-// it the source of truth. Raw bytes and their ordering are owned by Terminal.
-func (ss *SSHShellSession) appendLegacyOutput(data []byte) {
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
-	ss.legacyLineBuffer = append(ss.legacyLineBuffer, data...)
-	for {
-		index := bytes.IndexByte(ss.legacyLineBuffer, '\n')
-		if index < 0 {
-			break
-		}
-		line := strings.TrimSuffix(string(ss.legacyLineBuffer[:index]), "\r")
-		ss.OutputBuffer.Write(line)
-		ss.legacyLineBuffer = ss.legacyLineBuffer[index+1:]
-	}
-	ss.LastReadTime = time.Now()
-	ss.hasUnreadData = len(ss.legacyLineBuffer) > 0 || ss.OutputBuffer.GetCount() > 0
-}
-
 // startSSHKeepAlive starts a goroutine that sends SSH protocol keepalive messages (层 2 保活)
-func (ss *SSHShellSession) startSSHKeepAlive() {
-	ticker := time.NewTicker(30 * time.Second)
+func (ss *SSHShellSession) startSSHKeepAlive(interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
@@ -659,29 +554,6 @@ func (ss *SSHShellSession) startSSHKeepAlive() {
 				ss.mu.Unlock()
 			}
 		case <-ss.keepaliveDone:
-			return
-		}
-	}
-}
-
-// startApplicationHeartbeat starts a goroutine that sends application-level heartbeats (层 3 保活)
-func (ss *SSHShellSession) startApplicationHeartbeat() {
-	ticker := time.NewTicker(60 * time.Second) // 1 分钟
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			// Send ANSI cursor save/restore (invisible to user, keeps session active)
-			ansiCmd := "\x1b[s\x1b[u" // 保存光标位置 + 立即恢复（无可见效果）
-			if err := ss.WriteInput(ansiCmd); err != nil {
-				// Failed to send heartbeat, session might be dead
-				ss.mu.Lock()
-				ss.IsActive = false
-				ss.mu.Unlock()
-				return
-			}
-		case <-ss.heartbeatDone:
 			return
 		}
 	}

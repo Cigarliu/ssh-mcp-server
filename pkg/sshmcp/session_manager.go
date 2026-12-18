@@ -6,12 +6,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/pkg/sftp"
 	"github.com/rs/zerolog"
+	"net"
+	"os"
+	"strings"
 )
 
 // ManagerConfig represents the session manager configuration
 type ManagerConfig struct {
+	SudoPasswordEnv                            map[string]string
+	DefaultPort                                int
+	ConnectTimeout, KeepAlive, TransferTimeout time.Duration
+	MaxFileSize, ChunkSize                     int64
+	LockBase, KnownHosts                       string
+	Pins, JumpHosts                            map[string]string
 	// 会话限制
 	MaxSessions        int
 	MaxSessionsPerHost int
@@ -56,6 +64,12 @@ type SessionManager struct {
 
 // NewSessionManager creates a new session manager
 func NewSessionManager(config ManagerConfig) *SessionManager {
+	if config.ConnectTimeout <= 0 {
+		config.ConnectTimeout = 30 * time.Second
+	}
+	if config.DefaultPort == 0 {
+		config.DefaultPort = 22
+	}
 	sm := &SessionManager{
 		pending: make(map[string]string),
 		config:  config,
@@ -68,6 +82,9 @@ func NewSessionManager(config ManagerConfig) *SessionManager {
 
 	return sm
 }
+
+func (sm *SessionManager) DefaultPort() int          { return sm.config.DefaultPort }
+func (sm *SessionManager) JumpHost(id string) string { return sm.config.JumpHosts[id] }
 
 // CreateSession creates a new SSH session
 func (sm *SessionManager) CreateSession(host string, port int, username string, authConfig *AuthConfig, alias string) (*Session, error) {
@@ -113,7 +130,7 @@ func (sm *SessionManager) reserve(host, alias string) (string, error) {
 }
 
 // CreateSessionWithCommit makes a session visible only after authentication,
-// SFTP setup and durable profile registration have all succeeded.
+// and durable profile registration have all succeeded.
 func (sm *SessionManager) CreateSessionWithCommit(host string, port int, username string, authConfig *AuthConfig, alias string, commit func() error) (*Session, error) {
 	alias, err := sm.reserve(host, alias)
 	if err != nil {
@@ -137,23 +154,25 @@ func (sm *SessionManager) CreateSessionWithCommit(host string, port int, usernam
 	}
 	sessionID := uuid.New().String()
 
-	// 创建 SSH 客户端
-	client, err := CreateSSHClient(host, port, username, authConfig, 30*time.Second)
+	opts := *authConfig
+	if key := sm.config.SudoPasswordEnv[alias]; key != "" {
+		if commit != nil {
+			return nil, fmt.Errorf("privileged IDs require an existing, locally provisioned profile")
+		}
+		opts.SudoPassword = os.Getenv(key)
+	}
+	opts.KnownHosts = sm.config.KnownHosts
+	opts.KeepAlive = sm.config.KeepAlive
+	opts.HostPin = sm.config.Pins[strings.ToLower(net.JoinHostPort(host, fmt.Sprint(port)))]
+	client, err := CreateSSHClient(host, port, username, &opts, sm.config.ConnectTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("create SSH client: %w", err)
 	}
-
-	// 创建 SFTP 客户端
-	sftpClient, err := sftp.NewClient(client)
-	if err != nil {
-		client.Close()
-		return nil, fmt.Errorf("create SFTP client: %w", err)
-	}
-
+	// SFTP is acquired lazily. A shell-only device is a valid SSH endpoint.
 	// 创建会话配置
 	config := &SessionConfig{
-		Timeout:           30 * time.Second,
-		KeepAliveInterval: 30 * time.Second,
+		Timeout:           sm.config.ConnectTimeout,
+		KeepAliveInterval: sm.config.KeepAlive,
 		CommandTimeout:    30 * time.Second,
 		MaxRetries:        3,
 		MaxIdleTime:       sm.config.IdleTimeout,
@@ -168,17 +187,16 @@ func (sm *SessionManager) CreateSessionWithCommit(host string, port int, usernam
 		Username:   username,
 		State:      SessionStateActive,
 		SSHClient:  client,
-		SFTPClient: sftpClient,
+		policy:     sm.config,
 		CreatedAt:  time.Now(),
 		LastUsedAt: time.Now(),
 		ExpiresAt:  time.Now().Add(sm.config.SessionTimeout),
 		Config:     config,
-		AuthConfig: authConfig, // 保存认证配置（包含sudo密码）
+		AuthConfig: &AuthConfig{SudoPassword: opts.SudoPassword}, // 保存认证配置（包含sudo密码）
 	}
 
 	if commit != nil {
 		if err := commit(); err != nil {
-			sftpClient.Close()
 			client.Close()
 			return nil, err
 		}
@@ -187,7 +205,6 @@ func (sm *SessionManager) CreateSessionWithCommit(host string, port int, usernam
 	select {
 	case <-sm.done:
 		sm.admission.Unlock()
-		sftpClient.Close()
 		client.Close()
 		return nil, fmt.Errorf("session manager closed")
 	default:
@@ -205,6 +222,8 @@ func (sm *SessionManager) CreateSessionWithCommit(host string, port int, usernam
 		Str("username", username).
 		Msg("Created new SSH session")
 
+	// Drop a dead transport. Reopen on the NEXT request only.
+	go func() { _ = client.Wait(); _ = sm.RemoveSession(sessionID) }()
 	return session, nil
 }
 
@@ -251,6 +270,9 @@ func (sm *SessionManager) removeSession(sessionID string, cleanupAt time.Time) e
 	sm.sessions.Delete(sessionID)
 	session.mu.Unlock()
 
+	for _, f := range session.forwards {
+		f.stop()
+	}
 	// 关闭 SFTP 客户端
 	if session.SFTPClient != nil {
 		if err := session.SFTPClient.Close(); err != nil {

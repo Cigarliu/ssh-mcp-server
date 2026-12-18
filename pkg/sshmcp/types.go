@@ -46,6 +46,10 @@ const (
 
 // AuthConfig represents authentication configuration
 type AuthConfig struct {
+	KnownHosts   string        `json:"-"`
+	HostPin      string        `json:"-"`
+	Jump         *ssh.Client   `json:"-"`
+	KeepAlive    time.Duration `json:"-"`
 	Type         AuthType
 	Password     string
 	PrivateKey   string // 私钥内容或路径
@@ -78,26 +82,17 @@ type Session struct {
 	// 配置
 	Config *SessionConfig `json:"-"`
 
-	// 命令历史
-	CommandHistory []CommandHistoryEntry `json:"command_history"`
-	MaxHistorySize int                   `json:"-"` // 最大历史记录数，默认 100
-
+	filesMu     sync.Mutex
+	probeMu     sync.Mutex
+	environment map[string]any
+	policy      ManagerConfig
+	forwards    map[int]*forward
 	// 认证配置
 	AuthConfig *AuthConfig `json:"-"` // 认证配置（包含sudo密码）
 
 	// 并发控制
 	mu       sync.RWMutex `json:"-"`
 	inFlight int
-}
-
-// CommandHistoryEntry represents a single command execution history entry
-type CommandHistoryEntry struct {
-	Command       string        `json:"command"`        // 执行的命令
-	ExitCode      int           `json:"exit_code"`      // 退出码
-	ExecutionTime time.Duration `json:"execution_time"` // 执行时长
-	Timestamp     time.Time     `json:"timestamp"`      // 执行时间戳
-	Success       bool          `json:"success"`        // 是否成功（exit code == 0）
-	Source        string        `json:"source"`         // 命令来源: "exec" 或 "shell"
 }
 
 // GetShellSession returns the shell session (used by mcp package)
@@ -332,17 +327,12 @@ type SSHShellSession struct {
 	LastReadTime  time.Time
 	LastWriteTime time.Time
 	currentDir    string
-	hasUnreadData bool
-
-	// Output buffer (for async mode)
-	OutputBuffer *CircularBuffer
-	BufferSize   int
+	readOffset    uint64
 
 	// Terminal emulator for snapshot support
 	TerminalCapturer *TerminalCapturer
 	// Terminal is the transport-neutral byte-stream session used by model-facing tools.
-	Terminal         *terminal.Session
-	legacyLineBuffer []byte
+	Terminal *terminal.Session
 
 	// Keepalive tracking
 	LastKeepAlive  time.Time
@@ -350,8 +340,8 @@ type SSHShellSession struct {
 	IsActive       bool
 
 	// Goroutine control
-	done          chan struct{}
-	heartbeatDone chan struct{}
+	done chan struct{}
+
 	keepaliveDone chan struct{}
 }
 
@@ -456,6 +446,9 @@ func DefaultShellConfig() *ShellConfig {
 
 // CommandResult represents the result of a command execution
 type CommandResult struct {
+	SudoStarted   bool
+	TimedOut      bool
+	Truncated     bool
 	ExitCode      int    `json:"exit_code"`
 	Stdout        string `json:"stdout"`
 	Stderr        string `json:"stderr"`

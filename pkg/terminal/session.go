@@ -432,3 +432,10 @@ func (r *byteRing) notifyLocked() {
 	close(r.changedCh)
 	r.changedCh = make(chan struct{})
 }
+
+// ReadFromOffset supports legacy nonblocking reads without a second,
+// unbounded line accumulator alongside the terminal byte ring.
+func (s *Session) ReadFromOffset(offset uint64) ([]byte, uint64) {
+	v := s.ring.snapshot(offset, DefaultBufferSize)
+	return v.data, v.next
+}

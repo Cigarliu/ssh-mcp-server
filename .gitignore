@@ -58,3 +58,6 @@ config.yaml
 *.log.lock
 .sshmcp-*.tmp
 .ruff_cache/
+
+__pycache__/
+*.db.write-*.lock

@@ -90,7 +90,12 @@ func TestServer_Start(t *testing.T) {
 	require.NoError(t, err)
 	listed, err := session.ListTools(ctx, nil)
 	require.NoError(t, err)
-	require.Len(t, listed.Tools, 11)
+	require.Len(t, listed.Tools, 14)
+	var names []string
+	for _, tool := range listed.Tools {
+		names = append(names, tool.Name)
+	}
+	require.ElementsMatch(t, []string{"connection_open", "connection_close", "connection_list", "connection_history", "ssh_exec", "terminal_open", "terminal_interact", "terminal_view", "terminal_close", "sftp_manage", "sftp_transfer", "remote_read", "remote_edit", "task_manage"}, names)
 	require.NoError(t, session.Close())
 	select {
 	case err := <-done:

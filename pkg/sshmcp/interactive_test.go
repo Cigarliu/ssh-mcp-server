@@ -340,12 +340,6 @@ func TestInteractiveShell_RealWorldScenario(t *testing.T) {
 }
 
 // Helper function to avoid slice overflow
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
 
 // createTestSession creates a test SSH session
 func createTestSession(t *testing.T) *Session {

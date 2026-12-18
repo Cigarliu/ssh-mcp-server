@@ -52,9 +52,12 @@ type HistoryEntry struct {
 // Store is safe for concurrent use by multiple goroutines and SQLite-backed
 // processes. WAL allows readers to proceed while another process writes.
 type Store struct {
-	db         *sql.DB
-	path       string
-	instanceID string
+	historyLimit, historyDays int
+	historyBytes              int64
+	disableHistory            bool
+	db                        *sql.DB
+	path                      string
+	instanceID                string
 }
 
 // Open creates the database and applies the small forward-only schema.
@@ -302,6 +305,12 @@ func (s *Store) DeleteProfile(id string) error {
 }
 
 func (s *Store) RecordHistory(entry HistoryEntry) error {
+	if s.disableHistory {
+		return nil
+	}
+	if len(entry.Input) > maxStoredOutputBytes {
+		entry.Input = entry.Input[:maxStoredOutputBytes] + " [truncated]"
+	}
 	if len(entry.Output) > maxStoredOutputBytes {
 		entry.Output = entry.Output[:maxStoredOutputBytes] + "\n[output truncated by sshmcp]"
 	}
@@ -316,15 +325,18 @@ func (s *Store) RecordHistory(entry HistoryEntry) error {
 	if err != nil {
 		return fmt.Errorf("record execution history: %w", err)
 	}
-	return nil
+	return s.pruneHistory(entry.ConnectionID)
 }
 
 func (s *Store) ListHistory(connectionID string, limit int) ([]HistoryEntry, error) {
+	return s.HistoryPage(connectionID, limit, 0, "")
+}
+func (s *Store) HistoryPage(connectionID string, limit int, before int64, instance string) ([]HistoryEntry, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	rows, err := s.db.Query(`SELECT id, connection_id, description_snapshot, kind, input, output, state, exit_code, created_at, instance_id
-		FROM execution_history WHERE connection_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`, connectionID, limit)
+		FROM execution_history WHERE connection_id=? AND (?=0 OR id<?) AND (?='' OR instance_id=?) ORDER BY id DESC LIMIT ?`, connectionID, before, before, instance, instance, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list execution history: %w", err)
 	}
@@ -363,4 +375,26 @@ func scanProfile(row rowScanner) (ConnectionProfile, error) {
 	profile.CreatedAt = time.UnixMilli(createdAt).UTC()
 	profile.UpdatedAt = time.UnixMilli(updatedAt).UTC()
 	return profile, nil
+}
+
+// ConfigureHistory is called once at startup. Zero preserves legacy records.
+func (s *Store) ConfigureHistory(limit, days int, budget int64, disabled bool) {
+	s.historyLimit, s.historyDays, s.historyBytes, s.disableHistory = limit, days, budget, disabled
+}
+func (s *Store) pruneHistory(id string) error {
+	if s.historyLimit > 0 {
+		if _, e := s.write(`DELETE FROM execution_history WHERE connection_id=? AND id <= (SELECT id FROM execution_history WHERE connection_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)`, id, id, s.historyLimit); e != nil {
+			return e
+		}
+	}
+	if s.historyDays > 0 {
+		if _, e := s.write("DELETE FROM execution_history WHERE connection_id=? AND created_at<?", id, time.Now().AddDate(0, 0, -s.historyDays).UnixMilli()); e != nil {
+			return e
+		}
+	}
+	if s.historyBytes > 0 {
+		_, e := s.write(`DELETE FROM execution_history WHERE id IN (SELECT id FROM (SELECT id,SUM(length(CAST(input AS BLOB))+length(CAST(output AS BLOB))) OVER (ORDER BY id DESC) AS bytes FROM execution_history WHERE connection_id=?) WHERE bytes>?)`, id, s.historyBytes)
+		return e
+	}
+	return nil
 }

@@ -1,9 +1,13 @@
 package sshmcp
 
 import (
+	"context"
 	"fmt"
+	"golang.org/x/crypto/ssh/knownhosts"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -16,10 +20,14 @@ func CreateSSHClient(host string, port int, username string, authConfig *AuthCon
 		return nil, fmt.Errorf("create auth method: %w", err)
 	}
 
+	verify, err := verifier(authConfig)
+	if err != nil {
+		return nil, err
+	}
 	config := &ssh.ClientConfig{
 		User:            username,
 		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // 生产环境应该使用 known_hosts 验证
+		HostKeyCallback: verify,
 		Timeout:         timeout,
 		Config: ssh.Config{
 			KeyExchanges: []string{
@@ -45,7 +53,14 @@ func CreateSSHClient(host string, port int, username string, authConfig *AuthCon
 	addr := sshAddress(host, port)
 
 	// 建立TCP连接（手动建立以便设置 keepalive）
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	var conn net.Conn
+	if authConfig.Jump != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		conn, err = authConfig.Jump.DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = net.DialTimeout("tcp", addr, timeout)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dial TCP server %s: %w", addr, err)
 	}
@@ -53,14 +68,19 @@ func CreateSSHClient(host string, port int, username string, authConfig *AuthCon
 	// 启用 TCP Keepalive（层 1 保活）
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		tcpConn.SetKeepAlive(true)
-		tcpConn.SetKeepAlivePeriod(30 * time.Second) // 30 秒发送一次 keepalive
+		if authConfig.KeepAlive > 0 {
+			_ = tcpConn.SetKeepAlivePeriod(authConfig.KeepAlive)
+		}
 	}
 
 	// 在 TCP 连接上建立 SSH 连接
 	if timeout > 0 {
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
+	// Direct-tcpip channels may not support socket deadlines.
+	timer := time.AfterFunc(timeout, func() { conn.Close() })
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	timer.Stop()
 	if timeout > 0 {
 		_ = conn.SetDeadline(time.Time{})
 	}
@@ -105,9 +125,10 @@ func (ac *AuthConfig) createPrivateKeyAuth() ([]ssh.AuthMethod, error) {
 	var err error
 
 	// 检查是文件路径还是直接的内容
-	if _, statErr := os.Stat(ac.PrivateKey); statErr == nil {
+	keyPath := expandHome(ac.PrivateKey)
+	if _, statErr := os.Stat(keyPath); statErr == nil {
 		// 是文件路径
-		keyBytes, err = os.ReadFile(ac.PrivateKey)
+		keyBytes, err = os.ReadFile(keyPath)
 		if err != nil {
 			return nil, fmt.Errorf("read private key file: %w", err)
 		}
@@ -173,4 +194,45 @@ func SendKeepalive(client *ssh.Client) error {
 	// 发送全局请求作为 keepalive
 	_, _, err := client.SendRequest("keepalive@golang.org", true, nil)
 	return err
+}
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+// Trust is selected by local configuration only, never by tool arguments.
+func verifier(ac *AuthConfig) (ssh.HostKeyCallback, error) {
+	if ac.HostPin != "" {
+		return func(_ string, _ net.Addr, k ssh.PublicKey) error {
+			if ssh.FingerprintSHA256(k) != ac.HostPin {
+				return fmt.Errorf("HOST_KEY_MISMATCH: pinned host fingerprint changed")
+			}
+			return nil
+		}, nil
+	}
+	name := ac.KnownHosts
+	if name == "" {
+		name = os.Getenv("SSHMCP_KNOWN_HOSTS")
+	}
+	if name == "" {
+		name = "~/.ssh/known_hosts"
+	}
+	verify, err := knownhosts.New(expandHome(name))
+	if err != nil {
+		return nil, fmt.Errorf("HOST_KEY_UNAVAILABLE: configure a readable ssh.known_hosts or trusted fingerprint")
+	}
+	return func(host string, addr net.Addr, k ssh.PublicKey) error {
+		if e := verify(host, addr, k); e != nil {
+			if ke, ok := e.(*knownhosts.KeyError); ok && len(ke.Want) == 0 {
+				return fmt.Errorf("HOST_KEY_UNKNOWN: verify %s independently and add it to known_hosts", ssh.FingerprintSHA256(k))
+			}
+			return fmt.Errorf("HOST_KEY_MISMATCH: verify the host identity outside the agent")
+		}
+		return nil
+	}, nil
 }

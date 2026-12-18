@@ -70,9 +70,13 @@ type Config struct {
 
 // SSHConfig represents the SSH configuration
 type SSHConfig struct {
-	DefaultPort       int           `mapstructure:"default_port"`
-	Timeout           time.Duration `mapstructure:"timeout"`
-	KeepAliveInterval time.Duration `mapstructure:"keepalive_interval"`
+	SudoPasswordEnv   map[string]string `mapstructure:"sudo_password_env"`
+	KnownHosts        string            `mapstructure:"known_hosts"`
+	Pins              map[string]string `mapstructure:"pins"`
+	JumpHosts         map[string]string `mapstructure:"jump_hosts"`
+	DefaultPort       int               `mapstructure:"default_port"`
+	Timeout           time.Duration     `mapstructure:"timeout"`
+	KeepAliveInterval time.Duration     `mapstructure:"keepalive_interval"`
 }
 
 // SessionConfig represents the session configuration
@@ -93,7 +97,11 @@ type SFTPConfig struct {
 
 // StateConfig controls the local SQLite state shared by MCP instances.
 type StateConfig struct {
-	DatabasePath string `mapstructure:"database_path"`
+	HistoryLimit   int    `mapstructure:"history_limit"`
+	HistoryDays    int    `mapstructure:"history_days"`
+	HistoryBytes   int64  `mapstructure:"history_bytes"`
+	DisableHistory bool   `mapstructure:"disable_history"`
+	DatabasePath   string `mapstructure:"database_path"`
 }
 
 // HostConfig represents a predefined SSH host configuration
@@ -232,6 +240,7 @@ func isConfigNotFound(err error) bool {
 
 // setDefaults sets the default configuration values.
 func setDefaults(v *viper.Viper) {
+	v.SetDefault("ssh.known_hosts", "")
 	v.SetDefault("ssh.default_port", 22)
 	v.SetDefault("ssh.timeout", "30s")
 	v.SetDefault("ssh.keepalive_interval", "30s")
