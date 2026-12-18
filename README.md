@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Cigarliu/ssh-mcp-server/releases/tag/v2.0.0-rc.1"><strong>Get 2.0 RC1</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/Cigarliu/ssh-mcp-server/releases/tag/v2.0.0-rc.2"><strong>Get 2.0 RC2</strong></a> &nbsp; · &nbsp;
   <a href="#quick-start">Setup</a> &nbsp; · &nbsp;
   <a href="#tool-guide">Tools</a> &nbsp; · &nbsp;
   <a href="README.zh-CN.md"><strong>简体中文</strong></a>
@@ -34,17 +34,19 @@ Choose the machine **running your IDE**, even if the SSH target runs a different
 
 | Platform | x64 · AMD64 | ARM64 |
 | --- | --- | --- |
-| **Windows** | [x64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_amd64.zip) | [ARM64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_arm64.zip) |
-| **macOS** | [Intel · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_amd64.tar.gz) | [Apple silicon · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_arm64.tar.gz) |
-| **Linux** | [x64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_amd64.tar.gz) | [ARM64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_arm64.tar.gz) |
+| **Windows** | [x64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_windows_amd64.zip) | [ARM64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_windows_arm64.zip) |
+| **macOS** | [Intel · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_darwin_amd64.tar.gz) | [Apple silicon · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_darwin_arm64.tar.gz) |
+| **Linux** | [x64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_linux_amd64.tar.gz) | [ARM64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_linux_arm64.tar.gz) |
 
-[SHA256SUMS](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/SHA256SUMS) · [All releases](https://github.com/Cigarliu/ssh-mcp-server/releases) · [1.0.6 docs](https://github.com/Cigarliu/ssh-mcp-server/tree/v1.0.6)
+[SHA256SUMS](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/SHA256SUMS) · [All releases](https://github.com/Cigarliu/ssh-mcp-server/releases) · [1.0.6 docs](https://github.com/Cigarliu/ssh-mcp-server/tree/v1.0.6)
 
-**Upgrading from 1.x?** Stop every old instance, back up `~/.sshmcp` and any custom state database, then switch all IDEs together. This guide covers **2.0 RC1**, a pre-release.
+**Upgrading from 1.x or RC1?** Stop every old instance, back up `~/.sshmcp` and any custom state database, then switch all IDEs together. This guide covers **2.0 RC2**, a pre-release.
 
 ### 2. Save a host locally
 
-Verify the SSH host key independently and add it to `~/.ssh/known_hosts`. Save the following in `~/.sshmcp/config.yaml` (`%USERPROFILE%\.sshmcp\config.yaml` on Windows). Replace the sample host, user and key path. Use an account with only the permissions you need.
+**First connection** — RC2 defaults to `accept-new`. SSH MCP automatically records the first key for an unknown host and port in the local state database. An attacker on that first connection could be trusted. On untrusted networks, set `ssh.host_key_policy` to `strict` and provision verified keys or pins before connecting.
+
+Save the following in `~/.sshmcp/config.yaml` (`%USERPROFILE%\.sshmcp\config.yaml` on Windows). Replace the sample host, user and key path. Use an account with only the permissions you need.
 
 ```yaml
 hosts:
@@ -225,7 +227,9 @@ The account running SSH MCP needs access to the device. On Linux this may requir
 
 At startup, the server imports missing profiles from YAML. A conflicting target or credential for an existing ID stops startup. Cooperating local processes coordinate writes through the same database. Other machines and direct shell writes can still race.
 
-A verified SHA-256 pin under `ssh.pins` for the exact `host:port` takes precedence over `ssh.known_hosts`, `SSHMCP_KNOWN_HOSTS` and the default host file. Verify unexpected changes independently. [Security policy](SECURITY.md)
+SSH MCP handles host verification internally. IDEs sharing the same local state database reuse first-use bindings. The server never edits your OpenSSH files. An explicit SHA-256 pin under `ssh.pins` for `host:port` takes priority. Otherwise SSH MCP checks `ssh.known_hosts`, `SSHMCP_KNOWN_HOSTS` or `~/.ssh/known_hosts`. Strict mode ignores learned keys.
+
+If a server offers multiple keys, SSH MCP can negotiate another trusted algorithm before authentication. A genuine mismatch blocks the request. After a legitimate rebuild, independently verify the replacement and configure the trusted public key or pin locally. Clients receive a short status with no fingerprint or local recovery instructions. A foreground timeout includes connection setup. [Security policy](SECURITY.md)
 
 ## Build and test
 

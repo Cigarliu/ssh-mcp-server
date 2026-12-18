@@ -35,11 +35,11 @@ func report(result map[string]any, err error) (*mcp.CallToolResult, any, error) 
 	return toolFailure(result)
 }
 
-func (s *Server) handleRead(_ context.Context, _ *mcp.CallToolRequest, a map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleRead(ctx context.Context, _ *mcp.CallToolRequest, a map[string]any) (*mcp.CallToolResult, any, error) {
 	if f := checkRemotePath(a, "path", false); f != nil {
 		return f, nil, nil
 	}
-	sess, fail := s.activeSSHSession(stringArg(a, "connection_id"))
+	sess, fail := s.activeSSHSession(ctx, stringArg(a, "connection_id"))
 	if fail != nil {
 		return fail, nil, nil
 	}
@@ -54,7 +54,7 @@ func (s *Server) handleEdit(ctx context.Context, _ *mcp.CallToolRequest, a map[s
 	if e := decodeArgs(a, &patch); e != nil {
 		return terminalError(e)
 	}
-	sess, fail := s.activeSSHSession(stringArg(a, "connection_id"))
+	sess, fail := s.activeSSHSession(ctx, stringArg(a, "connection_id"))
 	if fail != nil {
 		return fail, nil, nil
 	}

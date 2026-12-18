@@ -18,19 +18,23 @@ import (
 var manualSudo = regexp.MustCompile(`(?m)(?:^|[;&|(\n])[\t ]*(?:(?:/usr)?/bin/)?sudo(?:[\t ]|$)`)
 var secretSyntax = regexp.MustCompile(`(?i)(?:authorization:|--password\b|(?:api[_-]?key|token|password|secret)\s*=|BEGIN .*PRIVATE KEY)`)
 
-func (s *Server) resolve(id string) (*sshmcp.Session, error) {
+func (s *Server) resolve(ctx context.Context, id string) (*sshmcp.Session, error) {
 	if id == "" || strings.HasPrefix(id, "serial-") {
-		return nil, fmt.Errorf("saved SSH connection_id required")
+		return nil, connectionInput("saved SSH connection_id required")
 	}
 	if sess, e := s.sessionManager.GetSessionByIDOrAlias(id); e == nil {
 		return sess, nil
 	}
-	return s.openSSHConnection(map[string]any{"connection_id": id})
+	return s.openSSHConnection(ctx, map[string]any{"connection_id": id})
 }
 
 func toolFailure(body map[string]any) (*mcp.CallToolResult, any, error) {
+	return failureResult(body), nil, nil
+}
+
+func failureResult(body obj) *mcp.CallToolResult {
 	encoded, _ := json.Marshal(body)
-	return &mcp.CallToolResult{IsError: true, Content: textContent(string(encoded))}, nil, nil
+	return &mcp.CallToolResult{IsError: true, Content: textContent(string(encoded))}
 }
 
 func (s *Server) handleSSHExec(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
@@ -75,7 +79,14 @@ func (s *Server) handleSSHExec(ctx context.Context, _ *mcp.CallToolRequest, args
 				if e != nil {
 					item["error"] = e.Error()
 				} else if r.IsError {
-					item["error"] = r.Content[0].(*mcp.TextContent).Text
+					message := r.Content[0].(*mcp.TextContent).Text
+					var detail map[string]any
+					if json.Unmarshal([]byte(message), &detail) == nil && detail["error"] != nil {
+						item["error"] = detail["error"]
+						item["details"] = detail
+					} else {
+						item["error"] = message
+					}
 				}
 				results[i] = item
 			}()
@@ -83,7 +94,13 @@ func (s *Server) handleSSHExec(ctx context.Context, _ *mcp.CallToolRequest, args
 		wg.Wait()
 		return terminalJSON(map[string]any{"results": results})
 	}
-	session, fail := s.activeSSHSession(stringArg(args, "connection_id"))
+	timeout := time.Duration(intArg(args, "timeout", 30)) * time.Second
+	if !bg && timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	session, fail := s.activeSSHSession(ctx, stringArg(args, "connection_id"))
 	if fail != nil {
 		return fail, nil, nil
 	}
@@ -102,9 +119,12 @@ func (s *Server) handleSSHExec(ctx context.Context, _ *mcp.CallToolRequest, args
 		}
 		return terminalJSON(payload)
 	}
-	r, e := session.RunAs(ctx, cmd, dir, time.Duration(intArg(args, "timeout", 30))*time.Second, sudo)
+	if ctx.Err() != nil {
+		return connectionFailure(ctx.Err()), nil, nil
+	}
+	r, e := session.RunAs(ctx, cmd, dir, timeout, sudo)
 	if e != nil {
-		return toolFailure(map[string]any{"state": "unknown", "error": e.Error(), "retryable": false})
+		return toolFailure(map[string]any{"state": "unknown", "error": "OUTCOME_UNKNOWN", "retryable": false, "hint": "Do not replay the command."})
 	}
 	state := "success"
 	switch {

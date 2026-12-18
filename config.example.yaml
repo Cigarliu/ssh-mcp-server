@@ -1,5 +1,7 @@
 # Copy to ~/.sshmcp/config.yaml. Replace sample values only after verifying them.
 ssh:
+  # First contact trusts the network. Use strict to require a known host or pin.
+  host_key_policy: accept-new
   default_port: 22
   timeout: 30s
   keepalive_interval: 30s

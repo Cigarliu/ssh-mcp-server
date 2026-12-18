@@ -216,7 +216,7 @@ func sshExecSchema() obj {
 		"background":       flag("Start a detached non-sensitive job. No sudo. Returns task_id."),
 		"output":           choice("both", "head", "tail"),
 		"working_dir":      str("POSIX directory, use /."),
-		"timeout":          integer(1, 3600, "Foreground seconds, default 30."),
+		"timeout":          integer(1, 3600, "Foreground seconds including connection setup, default 30."),
 		"max_output_chars": integer(1, 12000, "Combined response budget."),
 	}, "command")
 	a["required"] = []string{"command"}

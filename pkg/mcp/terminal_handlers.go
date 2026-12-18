@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -22,9 +23,9 @@ func (s *Server) handleConnectionOpen(ctx context.Context, _ *mcp.CallToolReques
 		if hasAnyArg(args, "device", "baud_rate", "data_bits", "parity", "stop_bits") {
 			return terminalError(fmt.Errorf("SSH connections cannot include serial fields"))
 		}
-		session, err := s.openSSHConnection(args)
+		session, err := s.openSSHConnection(ctx, args)
 		if err != nil {
-			return terminalError(err)
+			return connectionFailure(err), nil, nil
 		}
 		caps := session.Capabilities()
 		result := map[string]any{"connection_id": s.connectionIDForSession(session), "transport": "ssh", "capabilities": caps, "sudo_mode": session.SudoMode()}
@@ -67,7 +68,7 @@ func (s *Server) handleConnectionOpen(ctx context.Context, _ *mcp.CallToolReques
 	}
 }
 
-func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error) {
+func (s *Server) openSSHConnection(ctx context.Context, args map[string]any) (*sshmcp.Session, error) {
 	var host, username, password, privateKey string
 	var profileToSave *sshmcp.HostConfig
 	port := s.sessionManager.DefaultPort()
@@ -78,12 +79,15 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 			return nil, fmt.Errorf("jump hosts require two distinct saved profiles and a single hop")
 		}
 		var err error
-		jump, err = s.openSSHConnection(map[string]any{"connection_id": via})
+		jump, err = s.openSSHConnection(ctx, map[string]any{"connection_id": via})
 		if err != nil {
+			if errors.Is(err, state.ErrProfileMissing) {
+				return nil, fmt.Errorf("jump profile unavailable")
+			}
 			return nil, err
 		}
 	}
-	unlock, err := s.terminals.LockConnection(context.Background(), "open:"+connectionID)
+	unlock, err := s.terminals.LockConnection(ctx, "open:"+connectionID)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +95,7 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 	if connectionID != "" && !hasAnyArg(args, "host", "port", "username", "password", "private_key") {
 		if existing, err := s.sessionManager.GetSessionByIDOrAlias(connectionID); err == nil {
 			if hasAnyArg(args, "sudo_password", "passphrase") {
-				return nil, fmt.Errorf("connection already open, credentials cannot be changed in place")
+				return nil, connectionInput("connection already open, credentials cannot be changed in place")
 			}
 			return existing, nil
 		}
@@ -108,7 +112,7 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 		password = saved.Password
 		privateKey = saved.PrivateKeyPath
 		if privateKey == "" && stringArg(args, "passphrase") != "" {
-			return nil, fmt.Errorf("passphrase requires a saved SSH connection with private_key_path")
+			return nil, connectionInput("passphrase requires a saved SSH connection with private_key_path")
 		}
 	} else {
 		host = stringArg(args, "host")
@@ -116,27 +120,27 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 		password = stringArg(args, "password")
 		privateKey = stringArg(args, "private_key")
 		if host == "" || username == "" {
-			return nil, fmt.Errorf("host and username are required for a direct SSH connection")
+			return nil, connectionInput("host and username are required for a direct SSH connection")
 		}
 		if _, present := args["port"]; present {
 			port = intArg(args, "port", 0)
 		}
 		if password != "" && privateKey != "" {
-			return nil, fmt.Errorf("provide password or private_key for direct SSH, not both")
+			return nil, connectionInput("provide password or private_key for direct SSH, not both")
 		}
 		if privateKey == "" && stringArg(args, "passphrase") != "" {
-			return nil, fmt.Errorf("passphrase requires private_key for direct SSH")
+			return nil, connectionInput("passphrase requires private_key for direct SSH")
 		}
 		if s.stateStore != nil {
 			if connectionID == "" {
-				return nil, fmt.Errorf("first direct SSH connection requires a model-chosen connection_id")
+				return nil, connectionInput("first direct SSH connection requires a model-chosen connection_id")
 			}
 			if err := sshmcp.ValidateConnectionID(connectionID); err != nil {
-				return nil, err
+				return nil, connectionInput("invalid connection_id format")
 			}
 			description := stringArg(args, "description")
 			if description == "" {
-				return nil, fmt.Errorf("first direct SSH connection requires a description")
+				return nil, connectionInput("first direct SSH connection requires a description")
 			}
 			profileToSave = &sshmcp.HostConfig{
 				Host: host, Port: port, Username: username, Password: password,
@@ -145,14 +149,14 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 		}
 	}
 	if port < 1 || port > 65535 {
-		return nil, fmt.Errorf("port must be between 1 and 65535")
+		return nil, connectionInput("port must be between 1 and 65535")
 	}
 	auth := &sshmcp.AuthConfig{SudoPassword: stringArg(args, "sudo_password")}
 	if jump != nil {
 		auth.Jump = jump.SSHClient
 	}
 	if strings.ContainsAny(auth.SudoPassword, "\r\n") {
-		return nil, fmt.Errorf("invalid sudo credential")
+		return nil, connectionInput("invalid sudo credential")
 	}
 	if privateKey != "" {
 		auth.Type = sshmcp.AuthTypePrivateKey
@@ -162,18 +166,18 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 		auth.Type = sshmcp.AuthTypePassword
 		auth.Password = password
 		if auth.Password == "" {
-			return nil, fmt.Errorf("password or private_key is required for an SSH connection")
+			return nil, connectionInput("password or private_key is required for an SSH connection")
 		}
 	}
 	if profileToSave == nil {
-		return s.sessionManager.CreateSession(host, port, username, auth, connectionID)
+		return s.sessionManager.OpenSession(ctx, host, port, username, auth, connectionID, nil)
 	}
 	reservation, err := s.stateStore.ReserveProfile(connectionID)
 	if err != nil {
 		return nil, err
 	}
 	defer reservation.Close()
-	return s.sessionManager.CreateSessionWithCommit(host, port, username, auth, connectionID, func() error {
+	return s.sessionManager.OpenSession(ctx, host, port, username, auth, connectionID, func() error {
 		return s.hostManager.SaveHost(connectionID, *profileToSave)
 	})
 }
@@ -422,9 +426,9 @@ func (s *Server) handleTerminalOpen(ctx context.Context, _ *mcp.CallToolRequest,
 		return terminalOpenResult(entry, connectionID)
 	}
 
-	session, err := s.resolve(connectionID)
+	session, err := s.resolve(ctx, connectionID)
 	if err != nil {
-		return terminalError(err)
+		return connectionFailure(err), nil, nil
 	}
 	unlock, err := s.terminals.LockConnection(ctx, session.ID)
 	if err != nil {

@@ -37,6 +37,13 @@ func main() {
 		Str("version", buildinfo.Version).
 		Msg("Starting SSH MCP Server")
 
+	stateStore, err := state.Open(cfg.State.DatabasePath)
+	if err != nil {
+		log.Fatal().Err(err).Str("database_path", cfg.State.DatabasePath).Msg("Failed to open state database")
+	}
+	defer stateStore.Close()
+	stateStore.ConfigureHistory(cfg.State.HistoryLimit, cfg.State.HistoryDays, cfg.State.HistoryBytes, cfg.State.DisableHistory)
+
 	// 创建会话管理器
 	managerConfig := sshmcp.ManagerConfig{
 		SudoPasswordEnv: cfg.SSH.SudoPasswordEnv, DefaultPort: cfg.SSH.DefaultPort, ConnectTimeout: cfg.SSH.Timeout, KeepAlive: cfg.SSH.KeepAliveInterval,
@@ -50,6 +57,9 @@ func main() {
 		Logger:             logger,
 	}
 
+	if cfg.SSH.HostKeyPolicy == "accept-new" {
+		managerConfig.HostKeys = stateStore
+	}
 	sessionManager := sshmcp.NewSessionManager(managerConfig)
 	defer sessionManager.Close()
 
@@ -65,13 +75,6 @@ func main() {
 			Description:    hostCfg.Description,
 		}
 	}
-
-	stateStore, err := state.Open(cfg.State.DatabasePath)
-	if err != nil {
-		log.Fatal().Err(err).Str("database_path", cfg.State.DatabasePath).Msg("Failed to open state database")
-	}
-	defer stateStore.Close()
-	stateStore.ConfigureHistory(cfg.State.HistoryLimit, cfg.State.HistoryDays, cfg.State.HistoryBytes, cfg.State.DisableHistory)
 
 	// YAML hosts are imported once; shared SQLite state owns subsequent changes.
 	hostManager, err := sshmcp.NewHostManagerWithStore(hostsConfig, configPath, logger, stateStore)

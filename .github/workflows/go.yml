@@ -79,7 +79,7 @@ jobs:
           export GOOS=$(dirname "$target") GOARCH=$(basename "$target") CGO_ENABLED=0
           exe=""
           if [[ "$GOOS" == windows ]]; then exe=".exe"; fi
-          go build -trimpath -ldflags="-s -w -X github.com/cigar/sshmcp/internal/buildinfo.Version=2.0.0-rc.1" -o "dist/sshmcp-$GOOS-$GOARCH$exe" ./cmd/server
+          go build -trimpath -ldflags="-s -w -X github.com/cigar/sshmcp/internal/buildinfo.Version=2.0.0-rc.2" -o "dist/sshmcp-$GOOS-$GOARCH$exe" ./cmd/server
         done
         cd dist
         sha256sum sshmcp-* > SHA256SUMS
