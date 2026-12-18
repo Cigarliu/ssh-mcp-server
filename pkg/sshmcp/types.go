@@ -86,7 +86,8 @@ type Session struct {
 	AuthConfig *AuthConfig `json:"-"` // 认证配置（包含sudo密码）
 
 	// 并发控制
-	mu sync.RWMutex `json:"-"`
+	mu       sync.RWMutex `json:"-"`
+	inFlight int
 }
 
 // CommandHistoryEntry represents a single command execution history entry

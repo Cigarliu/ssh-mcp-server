@@ -2,9 +2,11 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cigar/sshmcp/pkg/sshmcp"
@@ -36,6 +38,9 @@ func (s *Server) handleSSHExec(_ context.Context, _ *mcp.CallToolRequest, args m
 	connectionID := stringArg(args, "connection_id")
 	command := stringArg(args, "command")
 	timeoutVal, _ := args["timeout"].(float64)
+	if failure := checkRemotePath(args, "working_dir", true); failure != nil {
+		return failure, nil, nil
+	}
 	workingDir := stringArg(args, "working_dir")
 	maxOutputCharsVal, _ := args["max_output_chars"].(float64)
 
@@ -59,8 +64,11 @@ func (s *Server) handleSSHExec(_ context.Context, _ *mcp.CallToolRequest, args m
 		result, err = session.ExecuteCommand(command, timeout)
 	}
 	if err != nil {
-		s.recordSessionHistory(session, "exec", command, err.Error(), "error", nil)
-		return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Command execution failed: %v", err)), IsError: true}, nil, nil
+		message := fmt.Sprintf("Command execution failed: %v", err)
+		if warning := s.recordSessionHistory(session, "exec", command, err.Error(), "error", nil); warning != "" {
+			message += "\n" + warning
+		}
+		return &mcp.CallToolResult{Content: textContent(message), IsError: true}, nil, nil
 	}
 
 	exitCode := result.ExitCode
@@ -68,7 +76,7 @@ func (s *Server) handleSSHExec(_ context.Context, _ *mcp.CallToolRequest, args m
 	if exitCode != 0 {
 		state = "failed"
 	}
-	s.recordSessionHistory(session, "exec", command, result.Stdout+result.Stderr, state, &exitCode)
+	warning := s.recordSessionHistory(session, "exec", command, result.Stdout+result.Stderr, state, &exitCode)
 
 	stdout, stderr, truncated := truncateCommandOutput(result.Stdout, result.Stderr, boundedOutputLimit(maxOutputCharsVal))
 	output := fmt.Sprintf("Exit Code: %d\n\n", exitCode)
@@ -83,13 +91,18 @@ func (s *Server) handleSSHExec(_ context.Context, _ *mcp.CallToolRequest, args m
 		output += fmt.Sprintf("\nOutput truncated to %d characters. Narrow the remote command to inspect more.", boundedOutputLimit(maxOutputCharsVal))
 	}
 
-	return &mcp.CallToolResult{Content: textContent(output)}, map[string]any{
+	payload := map[string]any{
 		"exit_code":      exitCode,
 		"stdout":         stdout,
 		"stderr":         stderr,
 		"execution_time": result.ExecutionTime,
 		"truncated":      truncated,
-	}, nil
+	}
+	if warning != "" {
+		payload["history_warning"] = warning
+		output += "\n" + warning
+	}
+	return &mcp.CallToolResult{Content: textContent(output)}, payload, nil
 }
 
 func truncateCommandOutput(stdout, stderr string, limit int) (string, string, bool) {
@@ -154,6 +167,9 @@ func (s *Server) handleSFTPTransfer(_ context.Context, _ *mcp.CallToolRequest, a
 	if operation != "upload" && operation != "download" {
 		return &mcp.CallToolResult{Content: textContent("operation must be upload or download"), IsError: true}, nil, nil
 	}
+	if failure := checkRemotePath(args, "remote_path", false); failure != nil {
+		return failure, nil, nil
+	}
 	session, failure := s.activeSSHSession(stringArg(args, "connection_id"))
 	if failure != nil {
 		return failure, nil, nil
@@ -162,6 +178,9 @@ func (s *Server) handleSFTPTransfer(_ context.Context, _ *mcp.CallToolRequest, a
 	createDirs := boolArgDefault(args, "create_dirs", true)
 	overwrite := boolArgDefault(args, "overwrite", false)
 	localPath := stringArg(args, "local_path")
+	if strings.TrimSpace(localPath) == "" {
+		return terminalError(fmt.Errorf("local_path is required"))
+	}
 	remotePath := stringArg(args, "remote_path")
 
 	switch operation {
@@ -202,6 +221,9 @@ func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, arg
 	operation := stringArg(args, "operation")
 	if operation != "list" && operation != "mkdir" && operation != "delete" {
 		return &mcp.CallToolResult{Content: textContent("operation must be list, mkdir, or delete"), IsError: true}, nil, nil
+	}
+	if failure := checkRemotePath(args, "remote_path", operation == "list"); failure != nil {
+		return failure, nil, nil
 	}
 	session, failure := s.activeSSHSession(stringArg(args, "connection_id"))
 	if failure != nil {
@@ -275,4 +297,26 @@ func boolArgDefault(args map[string]any, key string, defaultValue bool) bool {
 		return defaultValue
 	}
 	return value
+}
+
+// Return a machine-readable tool error before opening a session or touching
+// the filesystem. A suggestion is for review only, never an implicit retry.
+func checkRemotePath(args map[string]any, key string, optional bool) *mcp.CallToolResult {
+	p := stringArg(args, key)
+	if p == "" && optional {
+		return nil
+	}
+	err := sshmcp.ValidateRemotePath(p)
+	if err == nil {
+		return nil
+	}
+	payload := map[string]any{"error": "INVALID_REMOTE_PATH", "field": key, "received": p, "message": err.Error(), "operation_executed": false, "retryable": true}
+	if strings.Contains(p, `\`) && !strings.HasPrefix(p, `\\`) && stringArg(args, "operation") != "delete" {
+		suggestion := strings.ReplaceAll(p, `\`, "/")
+		if sshmcp.ValidateRemotePath(suggestion) == nil {
+			payload["suggested"] = suggestion
+		}
+	}
+	data, _ := json.Marshal(payload)
+	return &mcp.CallToolResult{Content: textContent(string(data)), IsError: true}
 }

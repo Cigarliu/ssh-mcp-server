@@ -17,8 +17,8 @@ type ManagerConfig struct {
 	MaxSessionsPerHost int
 
 	// 超时配置
-	SessionTimeout  time.Duration
-	IdleTimeout     time.Duration
+	SessionTimeout time.Duration
+	IdleTimeout    time.Duration
 
 	// 清理配置
 	CleanupInterval time.Duration
@@ -42,7 +42,9 @@ func DefaultManagerConfig(logger *zerolog.Logger) ManagerConfig {
 // SessionManager manages SSH sessions
 type SessionManager struct {
 	// 会话存储（并发安全）
-	sessions sync.Map // map[string]*Session
+	sessions  sync.Map // map[string]*Session
+	admission sync.Mutex
+	pending   map[string]string // opening alias -> host
 
 	// 配置
 	config ManagerConfig
@@ -55,9 +57,9 @@ type SessionManager struct {
 // NewSessionManager creates a new session manager
 func NewSessionManager(config ManagerConfig) *SessionManager {
 	sm := &SessionManager{
-		sessions: sync.Map{},
-		config:   config,
-		done:     make(chan struct{}),
+		sessions: sync.Map{}, pending: make(map[string]string),
+		config: config,
+		done:   make(chan struct{}),
 	}
 
 	// 启动定期清理 goroutine
@@ -69,48 +71,70 @@ func NewSessionManager(config ManagerConfig) *SessionManager {
 
 // CreateSession creates a new SSH session
 func (sm *SessionManager) CreateSession(host string, port int, username string, authConfig *AuthConfig, alias string) (*Session, error) {
-	// 检查是否超过最大会话数
-	if count := sm.CountSessions(); count >= sm.config.MaxSessions {
-		return nil, fmt.Errorf("maximum sessions limit reached: %d", sm.config.MaxSessions)
+	return sm.CreateSessionWithCommit(host, port, username, authConfig, alias, nil)
+}
+
+// Reserve an alias and capacity without blocking other dials. Both the live
+// map and pending map are checked under the same admission lock.
+func (sm *SessionManager) reserve(host, alias string) (string, error) {
+	sm.admission.Lock()
+	defer sm.admission.Unlock()
+	select {
+	case <-sm.done:
+		return "", fmt.Errorf("session manager closed")
+	default:
 	}
-
-	// 检查每个主机的最大会话数
-	if count := sm.CountSessionsForHost(host); count >= sm.config.MaxSessionsPerHost {
-		return nil, fmt.Errorf("maximum sessions per host limit reached: %d for host %s", sm.config.MaxSessionsPerHost, host)
+	if sm.CountSessions()+len(sm.pending) >= sm.config.MaxSessions {
+		return "", fmt.Errorf("maximum sessions limit reached: %d", sm.config.MaxSessions)
 	}
-
-	// 检查别名是否已存在，并进行健康检查
-	if alias != "" && sm.AliasExists(alias) {
-		existingSession, isHealthy, err := sm.GetSessionByAliasWithHealthCheck(alias)
-		if err == nil {
-			if isHealthy {
-				// 会话仍然活跃，返回友好提示
-				return nil, fmt.Errorf("alias '%s' is already in use by an active session (ID: %s, Host: %s:%d). Please use a different alias or disconnect the existing session first",
-					alias, existingSession.ID, existingSession.Host, existingSession.Port)
-			} else {
-				// 会话已断开，自动清理
-				sm.config.Logger.Info().
-					Str("session_id", existingSession.ID).
-					Str("alias", alias).
-					Str("host", existingSession.Host).
-					Msg("Detected unhealthy session with same alias, cleaning up for reconnection")
-
-				// 清理旧会话
-				if err := sm.RemoveSession(existingSession.ID); err != nil {
-					sm.config.Logger.Warn().
-						Str("session_id", existingSession.ID).
-						Err(err).
-						Msg("Failed to remove unhealthy session, continuing anyway")
-				}
+	count := sm.CountSessionsForHost(host)
+	for _, h := range sm.pending {
+		if h == host {
+			count++
+		}
+	}
+	if count >= sm.config.MaxSessionsPerHost {
+		return "", fmt.Errorf("maximum sessions per host limit reached: %d", sm.config.MaxSessionsPerHost)
+	}
+	if alias == "" {
+		for i := 1; ; i++ {
+			candidate := fmt.Sprintf("s%d", i)
+			if _, busy := sm.pending[candidate]; !busy && !sm.AliasExists(candidate) {
+				alias = candidate
+				break
 			}
 		}
 	}
-
-	// 如果没有指定别名，自动生成一个
-	if alias == "" {
-		alias = sm.GenerateUniqueAlias("")
+	if _, busy := sm.pending[alias]; busy {
+		return "", fmt.Errorf("connection_id %q is opening", alias)
 	}
+	sm.pending[alias] = host
+	return alias, nil
+}
 
+// CreateSessionWithCommit makes a session visible only after authentication,
+// SFTP setup and durable profile registration have all succeeded.
+func (sm *SessionManager) CreateSessionWithCommit(host string, port int, username string, authConfig *AuthConfig, alias string, commit func() error) (*Session, error) {
+	alias, err := sm.reserve(host, alias)
+	if err != nil {
+		return nil, err
+	}
+	pending := true
+	defer func() {
+		if pending {
+			sm.admission.Lock()
+			delete(sm.pending, alias)
+			sm.admission.Unlock()
+		}
+	}()
+	if current, healthy, err := sm.GetSessionByAliasWithHealthCheck(alias); err == nil {
+		if healthy {
+			return nil, fmt.Errorf("alias %q is already in use by an active session", alias)
+		}
+		if err := sm.RemoveSession(current.ID); err != nil {
+			return nil, err
+		}
+	}
 	sessionID := uuid.New().String()
 
 	// 创建 SSH 客户端
@@ -128,32 +152,50 @@ func (sm *SessionManager) CreateSession(host string, port int, username string, 
 
 	// 创建会话配置
 	config := &SessionConfig{
-		Timeout:          30 * time.Second,
+		Timeout:           30 * time.Second,
 		KeepAliveInterval: 30 * time.Second,
-		CommandTimeout:   30 * time.Second,
-		MaxRetries:       3,
-		MaxIdleTime:      sm.config.IdleTimeout,
-		AutoReconnect:    false,
+		CommandTimeout:    30 * time.Second,
+		MaxRetries:        3,
+		MaxIdleTime:       sm.config.IdleTimeout,
+		AutoReconnect:     false,
 	}
 
 	session := &Session{
-		ID:          sessionID,
-		Alias:       alias,
-		Host:        host,
-		Port:        port,
-		Username:    username,
-		State:       SessionStateActive,
-		SSHClient:   client,
-		SFTPClient:  sftpClient,
-		CreatedAt:   time.Now(),
-		LastUsedAt:  time.Now(),
-		ExpiresAt:   time.Now().Add(sm.config.SessionTimeout),
-		Config:      config,
-		AuthConfig:  authConfig, // 保存认证配置（包含sudo密码）
+		ID:         sessionID,
+		Alias:      alias,
+		Host:       host,
+		Port:       port,
+		Username:   username,
+		State:      SessionStateActive,
+		SSHClient:  client,
+		SFTPClient: sftpClient,
+		CreatedAt:  time.Now(),
+		LastUsedAt: time.Now(),
+		ExpiresAt:  time.Now().Add(sm.config.SessionTimeout),
+		Config:     config,
+		AuthConfig: authConfig, // 保存认证配置（包含sudo密码）
 	}
 
-	// 存储会话
-	sm.sessions.Store(sessionID, session)
+	if commit != nil {
+		if err := commit(); err != nil {
+			sftpClient.Close()
+			client.Close()
+			return nil, err
+		}
+	}
+	sm.admission.Lock()
+	select {
+	case <-sm.done:
+		sm.admission.Unlock()
+		sftpClient.Close()
+		client.Close()
+		return nil, fmt.Errorf("session manager closed")
+	default:
+		sm.sessions.Store(sessionID, session)
+		delete(sm.pending, alias)
+		pending = false
+	}
+	sm.admission.Unlock()
 
 	sm.config.Logger.Info().
 		Str("session_id", sessionID).
@@ -190,6 +232,10 @@ func (sm *SessionManager) GetSession(sessionID string) (*Session, error) {
 
 // RemoveSession removes and closes a session
 func (sm *SessionManager) RemoveSession(sessionID string) error {
+	return sm.removeSession(sessionID, time.Time{})
+}
+
+func (sm *SessionManager) removeSession(sessionID string, cleanupAt time.Time) error {
 	val, ok := sm.sessions.Load(sessionID)
 	if !ok {
 		return fmt.Errorf("session not found: %s", sessionID)
@@ -197,7 +243,13 @@ func (sm *SessionManager) RemoveSession(sessionID string) error {
 
 	session := val.(*Session)
 	session.mu.Lock()
-	defer session.mu.Unlock()
+	if session.State == SessionStateClosed || (!cleanupAt.IsZero() && (session.inFlight > 0 || (cleanupAt.Sub(session.LastUsedAt) <= sm.config.IdleTimeout && !cleanupAt.After(session.ExpiresAt)))) {
+		session.mu.Unlock()
+		return nil
+	}
+	session.State = SessionStateClosed
+	sm.sessions.Delete(sessionID)
+	session.mu.Unlock()
 
 	// 关闭 SFTP 客户端
 	if session.SFTPClient != nil {
@@ -228,9 +280,6 @@ func (sm *SessionManager) RemoveSession(sessionID string) error {
 				Msg("Failed to close SSH client")
 		}
 	}
-
-	session.State = SessionStateClosed
-	sm.sessions.Delete(sessionID)
 
 	sm.config.Logger.Info().
 		Str("session_id", sessionID).
@@ -316,11 +365,12 @@ func (sm *SessionManager) cleanupExpiredSessions() {
 		session := value.(*Session)
 
 		session.mu.RLock()
+		busy := session.inFlight > 0
 		idle := now.Sub(session.LastUsedAt) > sm.config.IdleTimeout
 		expired := now.After(session.ExpiresAt)
 		session.mu.RUnlock()
 
-		if idle || expired {
+		if !busy && (idle || expired) {
 			sm.config.Logger.Info().
 				Str("session_id", sessionID).
 				Str("host", session.Host).
@@ -328,7 +378,7 @@ func (sm *SessionManager) cleanupExpiredSessions() {
 				Bool("expired", expired).
 				Msg("Cleaning up session")
 
-			sm.RemoveSession(sessionID)
+			sm.removeSession(sessionID, now)
 		}
 
 		return true
@@ -337,7 +387,15 @@ func (sm *SessionManager) cleanupExpiredSessions() {
 
 // Close closes the session manager and all sessions
 func (sm *SessionManager) Close() {
-	close(sm.done)
+	sm.admission.Lock()
+	select {
+	case <-sm.done:
+		sm.admission.Unlock()
+		return
+	default:
+		close(sm.done)
+	}
+	sm.admission.Unlock()
 	sm.wg.Wait()
 
 	// 关闭所有会话
@@ -397,6 +455,10 @@ func (sm *SessionManager) GetSessionByAlias(alias string) (*Session, error) {
 
 	// 更新最后使用时间
 	result.mu.Lock()
+	if result.State == SessionStateClosed {
+		result.mu.Unlock()
+		return nil, fmt.Errorf("session closed")
+	}
 	result.LastUsedAt = time.Now()
 	result.mu.Unlock()
 

@@ -57,7 +57,13 @@ func CreateSSHClient(host string, port int, username string, authConfig *AuthCon
 	}
 
 	// 在 TCP 连接上建立 SSH 连接
+	if timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	if timeout > 0 {
+		_ = conn.SetDeadline(time.Time{})
+	}
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("create SSH connection: %w", err)

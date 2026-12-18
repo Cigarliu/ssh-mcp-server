@@ -85,13 +85,14 @@ func connectionHistoryOutputSchema() map[string]any {
 		"connection_id": map[string]any{"type": "string", "description": "Saved SSH connection ID queried."},
 		"description":   map[string]any{"type": "string", "description": "Saved connection description snapshot."},
 		"history": map[string]any{"type": "array", "description": "Durable command and terminal records, newest first.", "items": map[string]any{"type": "object", "properties": map[string]any{
-			"id":         map[string]any{"type": "integer"},
-			"kind":       map[string]any{"type": "string", "enum": []string{"exec", "terminal"}},
-			"input":      map[string]any{"type": "string"},
-			"output":     map[string]any{"type": "string"},
-			"state":      map[string]any{"type": "string"},
-			"created_at": map[string]any{"type": "string", "format": "date-time"},
-			"exit_code":  map[string]any{"type": "integer"},
+			"id":          map[string]any{"type": "integer"},
+			"instance_id": map[string]any{"type": "string", "description": "Originating MCP instance, empty on legacy rows."},
+			"kind":        map[string]any{"type": "string", "enum": []string{"exec", "terminal"}},
+			"input":       map[string]any{"type": "string"},
+			"output":      map[string]any{"type": "string"},
+			"state":       map[string]any{"type": "string"},
+			"created_at":  map[string]any{"type": "string", "format": "date-time"},
+			"exit_code":   map[string]any{"type": "integer"},
 		}, "required": []string{"id", "kind", "input", "output", "state", "created_at"}}},
 	}, []string{"connection_id", "description", "history"})
 }
@@ -100,7 +101,7 @@ func terminalOpenSchema() map[string]any {
 	return getCommonJSONSchema(map[string]any{
 		"connection_id": map[string]any{"type": "string", "description": "An open SSH or serial connection."},
 		"profile":       map[string]any{"type": "string", "enum": []string{"shell", "tui"}, "default": "shell", "description": "SSH: shell for text programs or tui for full-screen programs. Serial supports shell only."},
-		"working_dir":   map[string]any{"type": "string", "description": "Optional initial directory for a new SSH terminal only."},
+		"working_dir":   map[string]any{"type": "string", "description": "Optional POSIX directory for a new SSH terminal. Use / even on Windows, never backslashes."},
 		"rows":          map[string]any{"type": "integer", "default": 40, "minimum": 1, "maximum": 100, "description": "Initial SSH terminal rows; ignored by serial."},
 		"cols":          map[string]any{"type": "integer", "default": 160, "minimum": 1, "maximum": 240, "description": "Initial SSH terminal columns; ignored by serial."},
 	}, []string{"connection_id"})
@@ -134,6 +135,7 @@ func terminalInteractSchema() map[string]any {
 
 func terminalInteractOutputSchema() map[string]any {
 	return getCommonJSONSchema(map[string]any{
+		"history_warning":    map[string]any{"type": "string", "description": "History persistence failed. Do not replay the command."},
 		"state":              map[string]any{"type": "string", "enum": []string{"complete", "matched", "stable", "limit_reached", "timeout", "closed"}, "description": "complete means wait=none; matched means the literal until text was found; stable means the quiet window elapsed."},
 		"stop_reason":        map[string]any{"type": "string", "enum": []string{"no_wait", "until_matched", "quiet", "max_bytes", "timeout", "connection_closed"}, "description": "Why the call stopped. Use it with state to choose the next action."},
 		"data":               map[string]any{"type": "string", "description": "Captured terminal output in encoding."},
@@ -186,18 +188,19 @@ func sshExecSchema() map[string]any {
 		"connection_id":    map[string]any{"type": "string", "description": "Active SSH connection ID returned by connection_open. Reopen the saved ID first when it is not active."},
 		"command":          map[string]any{"type": "string", "description": "One independent remote command to execute."},
 		"timeout":          map[string]any{"type": "integer", "description": "Command timeout in seconds; omit for 30.", "default": 30, "minimum": 1, "maximum": 3600},
-		"working_dir":      map[string]any{"type": "string", "description": "Optional working directory for this command only."},
+		"working_dir":      map[string]any{"type": "string", "description": "Optional POSIX working directory. Use / even on Windows, never backslashes."},
 		"max_output_chars": map[string]any{"type": "integer", "description": "Maximum combined stdout and stderr characters returned to the model.", "default": 12000, "minimum": 1, "maximum": 12000},
 	}, []string{"connection_id", "command"})
 }
 
 func sshExecOutputSchema() map[string]any {
 	return getCommonJSONSchema(map[string]any{
-		"exit_code":      map[string]any{"type": "integer", "description": "Remote command exit status; zero usually indicates success."},
-		"stdout":         map[string]any{"type": "string", "description": "Captured standard output."},
-		"stderr":         map[string]any{"type": "string", "description": "Captured standard error."},
-		"execution_time": map[string]any{"type": "string", "description": "Elapsed command duration."},
-		"truncated":      map[string]any{"type": "boolean", "description": "Whether stdout or stderr was shortened to max_output_chars."},
+		"history_warning": map[string]any{"type": "string", "description": "History persistence failed. Do not replay the command."},
+		"exit_code":       map[string]any{"type": "integer", "description": "Remote command exit status; zero usually indicates success."},
+		"stdout":          map[string]any{"type": "string", "description": "Captured standard output."},
+		"stderr":          map[string]any{"type": "string", "description": "Captured standard error."},
+		"execution_time":  map[string]any{"type": "string", "description": "Elapsed command duration."},
+		"truncated":       map[string]any{"type": "boolean", "description": "Whether stdout or stderr was shortened to max_output_chars."},
 	}, []string{"exit_code", "stdout", "stderr", "execution_time", "truncated"})
 }
 
@@ -205,8 +208,8 @@ func sftpTransferSchema() map[string]any {
 	return getCommonJSONSchema(map[string]any{
 		"connection_id": map[string]any{"type": "string", "description": "Active SSH connection ID returned by connection_open."},
 		"operation":     map[string]any{"type": "string", "enum": []string{"upload", "download"}, "description": "upload copies local_path to remote_path; download copies remote_path to local_path."},
-		"local_path":    map[string]any{"type": "string", "description": "Local source path for upload or local destination path for download."},
-		"remote_path":   map[string]any{"type": "string", "description": "Remote destination path for upload or remote source path for download."},
+		"local_path":    map[string]any{"type": "string", "description": "Native path on the MCP host (Windows or Unix). Source for upload, destination for download."},
+		"remote_path":   map[string]any{"type": "string", "description": "Remote POSIX destination for upload or source for download. Use / even on Windows. No backslashes, drive letters or .. segments."},
 		"create_dirs":   map[string]any{"type": "boolean", "description": "Create missing destination directories; defaults to true."},
 		"overwrite":     map[string]any{"type": "boolean", "default": false, "description": "Overwrite an existing destination file only with explicit user intent. Defaults to false."},
 	}, []string{"connection_id", "operation", "local_path", "remote_path"})
@@ -216,7 +219,7 @@ func sftpManageSchema() map[string]any {
 	return getCommonJSONSchema(map[string]any{
 		"connection_id": map[string]any{"type": "string", "description": "Active SSH connection ID returned by connection_open."},
 		"operation":     map[string]any{"type": "string", "enum": []string{"list", "mkdir", "delete"}, "description": "list inspects a remote directory; mkdir creates a directory; delete removes a file or directory."},
-		"remote_path":   map[string]any{"type": "string", "description": "Remote path. Omit only for list to inspect /. Required for mkdir and delete."},
+		"remote_path":   map[string]any{"type": "string", "description": "Remote POSIX path. Use / even on Windows, never backslashes or Windows drives. Omit only for list to inspect /. Required for mkdir and delete."},
 		"recursive":     map[string]any{"type": "boolean", "default": false, "description": "For list, recurse into subdirectories. For mkdir, defaults to true when omitted. For delete, recurse only with explicit user intent because it removes a subtree."},
 		"limit":         map[string]any{"type": "integer", "default": 100, "minimum": 1, "maximum": 200, "description": "Maximum entries returned by list."},
 		"mode":          map[string]any{"type": "string", "default": "0755", "description": "Octal directory permissions for mkdir."},

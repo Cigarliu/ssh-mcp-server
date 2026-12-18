@@ -2,9 +2,11 @@ package sshmcp
 
 import (
 	"fmt"
+	"github.com/cigar/sshmcp/internal/fileio"
 	"os"
 	"regexp"
 	"sync"
+	"time"
 
 	"github.com/cigar/sshmcp/internal/state"
 	"github.com/rs/zerolog"
@@ -185,16 +187,9 @@ func (hm *HostManager) SaveHost(name string, hostCfg HostConfig) error {
 		hostCfg.Port = 22
 	}
 
-	// Add to memory
-	hm.hosts[name] = hostCfg
-
-	// Persist to config file
-	if err := hm.persist(); err != nil {
-		// Rollback on error
-		delete(hm.hosts, name)
+	if err := hm.persist(name, &hostCfg); err != nil {
 		return fmt.Errorf("failed to persist host: %w", err)
 	}
-
 	hm.logger.Info().
 		Str("name", name).
 		Str("host", hostCfg.Host).
@@ -217,16 +212,9 @@ func (hm *HostManager) RemoveHost(name string) error {
 		return fmt.Errorf("host '%s' not found", name)
 	}
 
-	// Remove from memory
-	delete(hm.hosts, name)
-
-	// Persist to config file
-	if err := hm.persist(); err != nil {
-		// Rollback on error
-		hm.hosts[name] = HostConfig{}
+	if err := hm.persist(name, nil); err != nil {
 		return fmt.Errorf("failed to persist changes: %w", err)
 	}
-
 	hm.logger.Info().
 		Str("name", name).
 		Msg("Removed host configuration")
@@ -270,57 +258,58 @@ func hostConfigFromProfile(profile state.ConnectionProfile) HostConfig {
 	}
 }
 
-// persist saves the current hosts configuration to the config file
-func (hm *HostManager) persist() error {
+// Legacy library API only. Merge one mutation with the latest on-disk
+// snapshot under a cross-process lock, then update memory after publication.
+func (hm *HostManager) persist(name string, add *HostConfig) error {
 	if hm.configPath == "" {
 		return fmt.Errorf("config path not set, cannot persist hosts")
 	}
-
-	// Read the current config file
-	configData, err := os.ReadFile(hm.configPath)
+	lock, err := fileio.Lock(hm.configPath+".lock", 5*time.Second)
 	if err != nil {
-		return fmt.Errorf("read config file: %w", err)
+		return err
 	}
-
-	// Parse the YAML
-	var configMap map[string]interface{}
-	if err := yaml.Unmarshal(configData, &configMap); err != nil {
-		return fmt.Errorf("parse config: %w", err)
-	}
-
-	// Update the hosts section
-	hostsMap := make(map[string]interface{})
-	for name, host := range hm.hosts {
-		hostMap := map[string]interface{}{
-			"host":     host.Host,
-			"port":     host.Port,
-			"username": host.Username,
-		}
-		if host.Password != "" {
-			hostMap["password"] = host.Password
-		}
-		if host.PrivateKeyPath != "" {
-			hostMap["private_key_path"] = host.PrivateKeyPath
-		}
-		if host.Description != "" {
-			hostMap["description"] = host.Description
-		}
-		hostsMap[name] = hostMap
-	}
-
-	configMap["hosts"] = hostsMap
-
-	// Marshal back to YAML
-	updatedData, err := yaml.Marshal(configMap)
+	defer lock.Close()
+	data, err := os.ReadFile(hm.configPath)
 	if err != nil {
-		return fmt.Errorf("marshal config: %w", err)
+		return err
 	}
-
-	// Write back to file
-	if err := os.WriteFile(hm.configPath, updatedData, 0644); err != nil {
-		return fmt.Errorf("write config file: %w", err)
+	config := make(map[string]any)
+	if err = yaml.Unmarshal(data, &config); err != nil {
+		return err
 	}
-
+	if config == nil {
+		config = make(map[string]any)
+	}
+	var snapshot struct {
+		Hosts map[string]HostConfig `yaml:"hosts"`
+	}
+	if err = yaml.Unmarshal(data, &snapshot); err != nil {
+		return err
+	}
+	if snapshot.Hosts == nil {
+		snapshot.Hosts = make(map[string]HostConfig)
+	}
+	current, exists := snapshot.Hosts[name]
+	if add != nil {
+		if exists {
+			return fmt.Errorf("host %q already exists", name)
+		}
+		snapshot.Hosts[name] = *add
+	} else {
+		if !exists || current != hm.hosts[name] {
+			return fmt.Errorf("host %q changed on disk; reload before removing", name)
+		}
+		delete(snapshot.Hosts, name)
+	}
+	config["hosts"] = snapshot.Hosts
+	updated, err := yaml.Marshal(config)
+	if err != nil {
+		return err
+	}
+	if err = fileio.WriteConfig(hm.configPath, updated, true); err != nil {
+		return err
+	}
+	hm.hosts = snapshot.Hosts
 	return nil
 }
 

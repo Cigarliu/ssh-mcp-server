@@ -56,7 +56,7 @@ func NewServerWithStore(sessionManager *sshmcp.SessionManager, hostManager *sshm
 
 func toolInstructions() string {
 	instructions := "Use one connection vocabulary. connection_id is the durable, model-chosen identifier for a saved SSH connection; it is not a secret and can be reused across MCP instances. An active SSH connection is process-local, and terminal_id is a separate process-local handle returned by terminal_open. Call connection_list only to discover available saved IDs, active connections, or serial ports; when an explicit saved connection_id is already known, reopen it directly with connection_open. For a first direct SSH connection, choose a readable lowercase connection_id, provide a concise description, and provide host, username, and exactly one authentication method. The server persists the profile only after opening succeeds. Use connection_history for durable ssh_exec and terminal_interact records; it never returns saved addresses or credentials. Use ssh_exec for one-shot commands. For an interactive shell, REPL, device console, or full-screen program, open one terminal and reuse its terminal_id with terminal_interact. Default to wait=quiet; use wait=until only with a known literal, continue with next_offset after limit_reached, and inspect timeout output before deciding whether to continue. Call terminal_view only for a terminal opened with profile=tui and screen=true. Confirm the target and intent before sftp_manage delete or sftp_transfer overwrite=true."
-	return instructions + " Use sftp_transfer for upload/download and sftp_manage for directory operations."
+	return instructions + " Use sftp_transfer for upload/download and sftp_manage for directory operations. Use native local_path and slash-separated POSIX remote_path and working_dir even from Windows. Verify any suggested correction. Never retry an executed command to repair missing history."
 }
 
 // registerTools registers all SSH MCP tools
@@ -80,13 +80,13 @@ func (s *Server) registerTools() {
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "sftp_transfer",
-		Description: "Upload or download one file on an active SSH connection_id. Confirm both paths before transfer. Existing destination files are preserved unless overwrite=true is explicitly requested; inspect the result before retrying a failed or partial transfer.",
+		Description: "Upload or download a file or directory on an active SSH connection_id. Each file is committed separately. Use / in remote paths. Confirm both paths before transfer. Existing destination files are preserved unless overwrite=true is explicitly requested; inspect the result before retrying a failed or partial transfer.",
 		InputSchema: sftpTransferSchema(),
 	}, s.handleSFTPTransfer)
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "sftp_manage",
-		Description: "List directories, create directories, or delete a remote path on an active SSH connection_id. Prefer list to inspect a target first. delete is irreversible: require clear user intent, verify remote_path, and set recursive only when the user explicitly intends subtree removal.",
+		Description: "List directories, create directories, or delete a remote path on an active SSH connection_id. Use / in remote paths. Prefer list to inspect a target first. delete is irreversible: require clear user intent, verify remote_path, and set recursive only when the user explicitly intends subtree removal.",
 		InputSchema: sftpManageSchema(),
 	}, s.handleSFTPManage)
 }

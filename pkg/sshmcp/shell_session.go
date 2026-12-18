@@ -46,6 +46,9 @@ func (s *Session) CreateShellWithConfig(term string, rows, cols uint16, config *
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.State == SessionStateClosed {
+		return nil, fmt.Errorf("session closed")
+	}
 	session, err := s.SSHClient.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("create SSH session: %w", err)

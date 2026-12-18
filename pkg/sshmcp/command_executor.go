@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -31,6 +32,8 @@ func (s *Session) prepareCommandWithSudo(command string) string {
 
 // addToHistory adds a command execution entry to the session's history
 func (s *Session) addToHistory(command string, exitCode int, executionTime time.Duration, source string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.MaxHistorySize <= 0 {
 		s.MaxHistorySize = 100 // 默认保存 100 条历史
 	}
@@ -60,14 +63,17 @@ func (s *Session) recordCommandResult(command string, result *CommandResult) {
 	s.addToHistory(command, result.ExitCode, executionTime, "exec")
 }
 
-
 // ExecuteCommand executes a single command on the remote host
 func (s *Session) ExecuteCommand(command string, timeout time.Duration) (*CommandResult, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// 更新最后使用时间
+	if s.State == SessionStateClosed || s.SSHClient == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("session closed")
+	}
+	s.inFlight++
 	s.LastUsedAt = time.Now()
+	s.mu.Unlock()
+	defer s.endIO()
 
 	startTime := time.Now()
 
@@ -82,7 +88,7 @@ func (s *Session) ExecuteCommand(command string, timeout time.Duration) (*Comman
 	defer session.Close()
 
 	// 设置输出缓冲区（必须在执行命令之前）
-	var stdoutBuf, stderrBuf bytes.Buffer
+	var stdoutBuf, stderrBuf outputBuffer
 	session.Stdout = &stdoutBuf
 	session.Stderr = &stderrBuf
 
@@ -98,11 +104,11 @@ func (s *Session) ExecuteCommand(command string, timeout time.Duration) (*Comman
 			// 超时，关闭 session
 			session.Signal(ssh.SIGTERM)
 			result := &CommandResult{
-				ExitCode:     -1,
-				Stdout:       stdoutBuf.String(),
-				Stderr:       stderrBuf.String(),
+				ExitCode:      -1,
+				Stdout:        stdoutBuf.String(),
+				Stderr:        stderrBuf.String(),
 				ExecutionTime: timeout.String(),
-				Error:        fmt.Errorf("command timeout"),
+				Error:         fmt.Errorf("command timeout"),
 			}
 			s.addToHistory(command, result.ExitCode, timeout, "exec")
 			return result, nil
@@ -112,11 +118,11 @@ func (s *Session) ExecuteCommand(command string, timeout time.Duration) (*Comman
 				exitErr, ok := err.(*ssh.ExitError)
 				if ok {
 					result := &CommandResult{
-						ExitCode:     exitErr.ExitStatus(),
-						Stdout:       stdoutBuf.String(),
-						Stderr:       stderrBuf.String(),
+						ExitCode:      exitErr.ExitStatus(),
+						Stdout:        stdoutBuf.String(),
+						Stderr:        stderrBuf.String(),
 						ExecutionTime: executionTime.String(),
-						Error:        err,
+						Error:         err,
 					}
 					s.addToHistory(command, result.ExitCode, executionTime, "exec")
 					return result, nil
@@ -131,11 +137,11 @@ func (s *Session) ExecuteCommand(command string, timeout time.Duration) (*Comman
 			exitErr, ok := err.(*ssh.ExitError)
 			if ok {
 				result := &CommandResult{
-					ExitCode:     exitErr.ExitStatus(),
-					Stdout:       stdoutBuf.String(),
-					Stderr:       stderrBuf.String(),
+					ExitCode:      exitErr.ExitStatus(),
+					Stdout:        stdoutBuf.String(),
+					Stderr:        stderrBuf.String(),
 					ExecutionTime: executionTime.String(),
-					Error:        err,
+					Error:         err,
 				}
 				s.addToHistory(command, result.ExitCode, executionTime, "exec")
 				return result, nil
@@ -145,11 +151,11 @@ func (s *Session) ExecuteCommand(command string, timeout time.Duration) (*Comman
 	}
 
 	result := &CommandResult{
-		ExitCode:     0,
-		Stdout:       stdoutBuf.String(),
-		Stderr:       stderrBuf.String(),
+		ExitCode:      0,
+		Stdout:        stdoutBuf.String(),
+		Stderr:        stderrBuf.String(),
 		ExecutionTime: time.Since(startTime).String(),
-		Error:        nil,
+		Error:         nil,
 	}
 
 	// 记录到历史
@@ -180,7 +186,10 @@ func (s *Session) ExecuteCommandOutput(command string, timeout time.Duration) (s
 // ExecuteCommandWithWorkingDir executes a command in a specific working directory
 func (s *Session) ExecuteCommandWithWorkingDir(command, workingDir string, timeout time.Duration) (*CommandResult, error) {
 	// 构造带工作目录的命令
-	fullCommand := fmt.Sprintf("cd %s && %s", workingDir, command)
+	if err := ValidateRemotePath(workingDir); err != nil {
+		return nil, err
+	}
+	fullCommand := workingDirectoryCommand(workingDir) + " || exit $?\n" + command
 	return s.ExecuteCommand(fullCommand, timeout)
 }
 
@@ -198,11 +207,11 @@ func (s *Session) ExecuteBatchCommands(commands []string, stopOnError bool, time
 		if err != nil {
 			// 执行出错
 			results[i] = &CommandResult{
-				ExitCode:     -1,
-				Stdout:       "",
-				Stderr:       err.Error(),
+				ExitCode:      -1,
+				Stdout:        "",
+				Stderr:        err.Error(),
 				ExecutionTime: "0s",
-				Error:        err,
+				Error:         err,
 			}
 			summary.Failed++
 
@@ -250,9 +259,9 @@ func (s *Session) ExecuteScript(script string, timeout time.Duration) (*CommandR
 
 	if len(commands) == 0 {
 		return &CommandResult{
-			ExitCode:     0,
-			Stdout:       "",
-			Stderr:       "No commands to execute",
+			ExitCode:      0,
+			Stdout:        "",
+			Stderr:        "No commands to execute",
 			ExecutionTime: "0s",
 		}, nil
 	}
@@ -277,9 +286,27 @@ func (s *Session) ExecuteScript(script string, timeout time.Duration) (*CommandR
 	}
 
 	return &CommandResult{
-		ExitCode:     0,
-		Stdout:       stdout.String(),
-		Stderr:       stderr.String(),
+		ExitCode:      0,
+		Stdout:        stdout.String(),
+		Stderr:        stderr.String(),
 		ExecutionTime: "0s",
 	}, nil
+}
+
+// A timeout may snapshot partial output while SSH is still draining a pipe.
+// Do not embed bytes.Buffer: io.Copy could bypass Write via ReadFrom.
+type outputBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *outputBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+func (b *outputBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cigar/sshmcp/internal/fileio"
 	"github.com/cigar/sshmcp/internal/logger"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
@@ -203,11 +204,11 @@ func generateDefaultConfig(configPath string) (string, error) {
 		return "", fmt.Errorf("stat config file: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(configFile), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(configFile), 0700); err != nil {
 		return "", fmt.Errorf("create config directory: %w", err)
 	}
 
-	if err := os.WriteFile(configFile, []byte(defaultConfig), 0644); err != nil {
+	if err := fileio.WriteConfig(configFile, []byte(defaultConfig), false); err != nil && !os.IsExist(err) {
 		return "", fmt.Errorf("write config file: %w", err)
 	}
 

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -94,7 +96,9 @@ func main() {
 
 	// 启动服务器
 	log.Info().Msg("MCP server is running")
-	if err := mcpServer.Start(ctx); err != nil {
+	// A stdio host can close stdin immediately after the last response.
+	// SDK v1.2 wraps the server-closing sentinel, formatting EOF with %v.
+	if err := mcpServer.Start(ctx); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && err.Error() != "server is closing: EOF" {
 		log.Fatal().Err(err).Msg("MCP server error")
 	}
 
