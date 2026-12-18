@@ -1,93 +1,102 @@
-# SSH MCP Server 2.0 RC1
+<p align="center">
+  <img src="docs/ssh-mcp.svg" width="100%" alt="SSH MCP — 面向 AI 编程助手的远程终端、文件与串口工具">
+</p>
 
-[English](README.md) | **简体中文**
+<p align="center">
+  <strong>用 SSH MCP 让 AI 编程助手操作远程主机和本机串口。</strong><br>
+  单文件运行，多个 IDE 共用连接档案。重连后可继续查看远端任务。
+</p>
 
-面向 AI 客户端的 stdio MCP Server，用于安全地执行 SSH 命令、传输文件、操作交互式终端和串口控制台。连接档案与执行历史可由同一台机器上的多个 MCP 实例共享；模型后续只按稳定的连接 ID 操作，不会再次取得已保存的目标地址、用户名或认证信息。
+<p align="center">
+  <a href="https://github.com/Cigarliu/ssh-mcp-server/releases/tag/v2.0.0-rc.1"><strong>下载 2.0 RC1</strong></a> &nbsp; · &nbsp;
+  <a href="#快速开始">接入</a> &nbsp; · &nbsp;
+  <a href="#工具指南">工具</a> &nbsp; · &nbsp;
+  <a href="README.md"><strong>English</strong></a>
+</p>
 
-## 主要能力
+## 两个 IDE 同时改一份配置
 
-- SSH 命令执行、SFTP 上传下载和目录管理。
-- SSH Shell/TUI 与串口终端，支持受控读写、输出偏移和明确完成状态。
-- 基于 SQLite 的连接档案与命令历史，跨 MCP 实例和重启保留。
-- 固定、面向模型的 14 个日常工具。
-- 严格 stdio 协议边界：MCP 数据只写入 stdout，日志只写入 stderr。
+> 在 `lab` 上把 `/opt/app/config.ini` 的 `timeout` 从 30 改成 45。先给我看差异，等我确认再写入。
 
-## 2.0 使用指南
+```diff
+@@ line 2 @@
+-timeout=30
++timeout=45
+```
 
-下载对应系统与架构的单个可执行文件。2.0 候选版覆盖 Windows、Linux、macOS 的 AMD64 与 ARM64，远端示例适用于 POSIX Shell。初次升级请关闭旧版进程，备份状态库和配置，再让每个 IDE 使用相同的新程序和本地状态库。
+你在看预览时，另一个 IDE 改了端口。**用旧版本提交会收到 `VERSION_CONFLICT`**。Agent 可以重新读取文件，保留别人改过的端口，再让你确认超时时间的变更。
 
-**主机身份验证**。默认读取本机 `~/.ssh/known_hosts`。可通过本地配置 `ssh.known_hosts` 或环境变量 `SSHMCP_KNOWN_HOSTS` 指定其他文件。也可在 `ssh.pins` 配置按 `主机名:端口` 匹配的可信 SHA-256 指纹。指纹设置优先。首次使用和指纹变化都要从独立渠道核对主机身份。工具参数无法关闭验证。
+## 快速开始
 
-### 权限与凭据
+### 1. 选择运行平台
 
-普通命令直接使用已保存的 ID，按需重连。只有用户授权提权时才在 `ssh_exec` 中指定 `sudo: true`。
+按 **IDE 所在电脑**的系统和架构下载。把 `sshmcp` 或 `sshmcp.exe` 解压到固定目录，远端无需安装。
+
+| 系统 | x64 · AMD64 | ARM64 |
+| --- | --- | --- |
+| **Windows** | [x64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_amd64.zip) | [ARM64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_arm64.zip) |
+| **macOS** | [Intel · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_amd64.tar.gz) | [Apple silicon · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_arm64.tar.gz) |
+| **Linux** | [x64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_amd64.tar.gz) | [ARM64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_arm64.tar.gz) |
+
+[SHA256SUMS](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/SHA256SUMS) · [全部版本](https://github.com/Cigarliu/ssh-mcp-server/releases) · [1.0.6 版文档](https://github.com/Cigarliu/ssh-mcp-server/tree/v1.0.6)
+
+**从 1.x 升级**时，先关闭各个 IDE 的旧进程，备份 `~/.sshmcp` 和自定义状态库，再统一切换程序。以下说明适用于 **2.0 RC1 预发布版**。
+
+### 2. 在本机保存连接
+
+通过可信渠道核对 SSH 主机指纹，将对应的主机公钥加入 `~/.ssh/known_hosts`。把下面的配置保存为 `~/.sshmcp/config.yaml`，Windows 对应 `%USERPROFILE%\.sshmcp\config.yaml`。替换主机名、用户名和私钥路径，建议使用权限受限的专用账户。
+
+```yaml
+hosts:
+  lab:
+    host: lab.example.org
+    port: 22
+    username: deploy
+    private_key_path: ~/.ssh/id_ed25519
+    description: Linux test host
+```
+
+`lab` 是 Agent 使用的连接名。私钥和密码留在本机。如果已有 `hosts` 配置，只需在其中添加 `lab`。[完整配置示例](config.example.yaml)
+
+### 3. 接入 IDE
+
+选一种 **stdio** 配置，把两个绝对路径改成实际位置，再合并到已有设置中。显式指定 `-config`，可以避免 IDE 从不同项目目录启动时读到其他配置。
+
+<details>
+<summary><strong>Codex</strong> &nbsp; · &nbsp; <code>config.toml</code></summary>
+
+```toml
+[mcp_servers.ssh-mcp]
+command = 'C:\Tools\sshmcp\sshmcp.exe'
+args = ['-config', 'C:\Users\you\.sshmcp\config.yaml']
+```
+
+[Codex 官方配置说明](https://developers.openai.com/codex/mcp/)
+
+</details>
+
+<details>
+<summary><strong>OpenCode</strong> &nbsp; · &nbsp; <code>opencode.json</code></summary>
 
 ```json
-{"connection_id":"lab","command":"id -u","sudo":true}
+{
+  "mcp": {
+    "servers": {
+      "ssh-mcp": {
+        "type": "local",
+        "command": ["/usr/local/bin/sshmcp", "-config", "/home/you/.sshmcp/config.yaml"]
+      }
+    }
+  }
+}
 ```
 
-- `command` 填业务命令，无须前缀。常见手写 `sudo` 会返回 `USE_SUDO_FLAG`，本次未执行。提权覆盖整条命令和工作目录切换，请拆开普通与管理员操作。
-- `managed` 表示服务从本地取得了提权凭据。`non_interactive` 表示只尝试免交互授权。两者均不预先保证目标的 sudo 策略允许执行。服务使用 `sudo -- /bin/sh -c` 的方式执行授权命令，严格限定可执行程序的策略可能拒绝。请保留原有最小权限策略。
-- 在已配置的可信连接上，将 `ssh.sudo_password_env.lab` 设为存放测试机 sudo 密码的环境变量名，由 IDE 进程在本地提供。不要把密码值放在 YAML、命令、对话或终端里。示例中的环境变量名可以自定义。映射须绑定已有连接，避免首次注册时向新主机传送凭据。
-- `SUDO_UNAVAILABLE` 表示未确认管理员命令启动，停止并在本地检查凭据及策略。命令已启动后返回非零退出码时，按业务失败处理。`timeout`、`unknown` 和历史写入警告都不能作为重放依据。
-- 原始交互终端不做密码注入。手写命令检测只用于减少误用，无法隔离任意 Shell 输入。后台、批量及 SFTP 操作均不提供托管提权。
+[OpenCode 本地服务配置说明](https://opencode.ai/docs/mcp-servers/)
 
-### 按任务选择工具
+</details>
 
-| 工具 | 参数与行为 |
-| --- | --- |
-| `connection_open` | 首次登记或显式探测。`probe: false` 跳过 Shell 环境探测，`refresh: true` 刷新缓存。返回系统、架构、Shell、工作目录和工具可用性。未提供 SFTP 的设备仍可使用 SSH |
-| `connection_list` | `compact: true` 合并同名记录。`include_shared: true` 返回共享同一状态库的实例是否持有连接。`active` 仅指本进程 |
-| `connection_close` | 释放本进程连接、终端和转发。保留连接档案与后台任务 |
-| `connection_history` | `summary` 省略输出，`instance_id` 筛选来源，`before_id` 接续较早记录。`sensitive: true` 可让单次命令或交互跳过保存。保留条数、天数与字节数按连接配置，默认禁用清理 |
-| `ssh_exec` | `output` 可选 `head`、`tail`、`both`，超长输出分流保留首尾。`connection_ids` 可替代单个 ID 明确指定最多八台主机，按输入顺序分开报告结果 |
-| `task_manage` | 管理 `ssh_exec(background=true)` 创建的任务，支持 `list/status/read/wait/cancel/forget`。按任务 ID 和字节偏移获取结果 |
-| `remote_read` | 用 `path`、`start_line`、`end_line` 和 `contains` 读取或检索。行号从 1 开始。返回整份文件的 `revision`。单行超长时检查 `partial_line` |
-| `remote_edit` | `expected_revision` 必填。每项 `old_text` 默认恰好匹配一次。多项按顺序校验，全部成功后替换。`dry_run` 预览，`backup` 备份，`restore_from` 配合当前版本恢复。新建用 `expected_revision: "missing"` 与 `content` |
-| `sftp_transfer` | 上传、下载、增量同步。单文件上传可带 `expected_revision`。默认禁止覆盖 |
-| `sftp_manage` | `list/stat/mkdir/rename/delete`。分页用 `offset` 和 `limit`，递归列表返回相对路径。重命名使用 `destination` |
-| `terminal_open`、`terminal_interact`、`terminal_view`、`terminal_close` | 交互式 SSH、TUI 和本机串口。终端 ID 仅在本进程有效。全屏视图仅用于 TUI |
-
-### 多个 IDE 同时编辑
-
-先读取文件，再把返回的实际版本填入修改请求。预览时仅返回变更范围的简短对比，`revision` 是拟写入内容的版本。正式提交仍须使用读取时的版本。
-
-```json
-{"connection_id":"lab","path":"/opt/app/config.ini","expected_revision":"sha256:…","edits":[{"old_text":"timeout=30","new_text":"timeout=45"}],"backup":true}
-```
-
-支持 8 MiB 以内的 UTF-8、带 BOM 的 UTF-8 和带 BOM 的 UTF-16，保留原编码与常用换行风格。收到 `VERSION_CONFLICT` 后重新读取并核对其他修改，禁止只更新版本号再次覆盖。共享同一本地状态库的协作实例会在提交阶段互斥，并重新核对内容。其他机器、直接执行的 Shell 命令及外部编辑器仍可与这一步竞争。无版本条件的显式覆盖采用最后一次成功提交的结果。
-
-### 后台任务、同步和弱网
-
-- 后台任务使用目标账户的 `$HOME/.sshmcp-v2-jobs`，要求可写的 HOME、POSIX Shell、`setsid`、`nohup`、`mkfifo`、`head`、`tail`、`base64` 等工具。无需常驻服务。仅用于非敏感、无交互任务。远端按任务保留前 16 MiB 合并输出，更多内容丢弃。请用 `forget` 清理已结束的记录。
-- 其他 IDE 可在同一远程账户下查询。`read` 与 `wait` 使用 `next_offset` 续读。跨多字节字符的片段可能返回 Base64。`wait` 超时不等于命令失败。取消是尽力终止进程组，已独立脱离的后代可能存活。设备重启、清理登录会话的策略和远端掉电都可能终止任务。
-- `operation: "sync"` 从本地目录单向同步到远端。用 `exclude` 指定 glob。优先通过远端 `sha256sum` 比较，缺少工具则通过 SFTP 读取校验。先用 `dry_run: true`，检查后携带 `plan_revision` 提交。更新文件需 `overwrite: true`。清理额外普通文件还须同时启用 `delete_extra` 并提供完整预览的版本。超过 100 项时请缩小清理范围。不自动删除目录。
-- `ssh.jump_hosts` 将目标 ID 映射到另一条已保存连接，只允许单跳。`connection_open.forward_port` 将远端回环端口映射到本机 `127.0.0.1` 的临时端口。仅用于授权开发服务。SSH 断开后需重建转发。
-
-## 安装
-
-**候选版可使用 PR 的构建产物或从源码构建。** 下载与你的平台匹配的归档，解压后将 `sshmcp`（Windows 为 `sshmcp.exe`）放在稳定目录。配置示例和使用说明见仓库。
-
-从源码构建需要 Go `1.25.0` 或更高版本：
-
-```bash
-git clone https://github.com/Cigarliu/ssh-mcp-server.git
-cd ssh-mcp-server
-git switch feat/ssh-mcp-v2
-go build -o sshmcp ./cmd/server
-```
-
-首次启动时，如果未提供配置文件，服务会自动生成默认配置：
-
-- Windows：`%USERPROFILE%\.sshmcp\config.yaml`
-- macOS/Linux：`~/.sshmcp/config.yaml`
-
-也可以使用 `-config <path>` 指定配置位置。
-
-## MCP 客户端配置
-
-将程序作为 stdio MCP Server 注册。以 Windows 为例：
+<details>
+<summary><strong>其他 JSON 客户端</strong> &nbsp; · &nbsp; <code>mcpServers</code></summary>
 
 ```json
 {
@@ -100,114 +109,134 @@ go build -o sshmcp ./cmd/server
 }
 ```
 
-在 macOS 或 Linux 上，将 `command` 和 `-config` 参数替换为对应的绝对路径。不要让服务在启动时请求 sudo 密码；这会占用 stdin 并破坏 MCP 握手。
+</details>
 
-## 连接与历史
+### 4. 试一次只读操作
 
-首次直连 SSH 时，模型应根据用途创建一个简短、稳定、可读的 `connection_id`，同时提供用户可识别的 `description`：
+> 用当前用户在 `lab` 上执行 `uname -s`，告诉我输出和退出码。不要修改任何文件。
+
+重启客户端后应能看到 14 个工具。Agent 可以直接用下列参数调用 `ssh_exec`。如果目标是 Linux，预期输出为 `Linux`，退出码为 `0`。
+
+```json
+{"connection_id":"lab","command":"uname -s"}
+```
+
+## 工具指南
+
+已保存的 `connection_id` 可以按需重连。交互终端使用 `terminal_id`，只在打开它的进程内有效。
+
+| 任务 | 可用工具 |
+| --- | --- |
+| 查找主机、管理连接和历史 | `connection_list` · `connection_open` · `connection_close` · `connection_history` |
+| 执行命令、跟踪后台任务 | `ssh_exec` · `task_manage` |
+| 读取、预览和修改文本 | `remote_read` · `remote_edit` |
+| 传输、同步和管理文件 | `sftp_transfer` · `sftp_manage` |
+| 操作 Shell、TUI 和串口 | `terminal_open` · `terminal_interact` · `terminal_view` · `terminal_close` |
+
+<details>
+<summary><strong>连接档案、共享历史与跳板机</strong></summary>
+
+- 调用 `connection_list` 时传入 `compact: true` 和 `include_shared: true`。其中 `active` 表示当前进程是否持有连接，`active_on_machine` 还包括共用本地状态库的其他进程。列表隐藏已保存的地址、用户名、私钥路径和凭据。
+- 用 `{"transport":"ssh","connection_id":"lab"}` 调用 `connection_open` 探测环境。设置 `probe: false` 跳过 Shell 探测，`refresh: true` 刷新缓存。没有 SFTP 也能执行命令。首次直接登记主机时需提供唯一 ID、描述、地址、用户名与认证信息，连接成功后才保存。
+- 用 `ssh.jump_hosts` 将目标 ID 映射到已保存的跳板机 ID，支持单跳。给 `connection_open` 传入 `forward_port`，可把远端回环服务映射到本机 `127.0.0.1` 的临时端口。关闭连接时释放本进程的终端和转发，保留连接档案。
+- 历史记录可按 `instance_id` 筛选，按 `before_id` 翻页，使用 `summary: true` 省略输出。敏感的前台命令或终端交互可用 `sensitive: true` 跳过历史保存，客户端仍可看到输入与输出。历史保留策略按连接配置，在写入时执行。
+- 收到 `timeout`、`unknown` 或 `history_warning` 时，命令可能已经执行。先检查远端状态再决定下一步。
+
+</details>
+
+<details>
+<summary><strong>预览、提交与恢复文件</strong></summary>
+
+用 `connection_id` 和 `path` 调用 `remote_read`。可以按从 1 开始的 `start_line`、`end_line` 读取，或用 `contains` 精确筛选含指定文本的行。超长行要检查 `partial_line`。返回的 `revision` 始终代表整个文件。
+
+以上面的超时配置为例，把 `sha256:…` 换成读取时拿到的版本，再调用 `remote_edit` 预览。
 
 ```json
 {
-  "transport": "ssh",
-  "connection_id": "prod-web-hk",
-  "description": "香港生产 Web 服务，用于部署与日志排查",
-  "host": "203.0.113.10",
-  "username": "deploy",
-  "private_key": "~/.ssh/id_ed25519"
+  "connection_id": "lab",
+  "path": "/opt/app/config.ini",
+  "expected_revision": "sha256:…",
+  "edits": [{"old_text": "timeout=30", "new_text": "timeout=45"}],
+  "dry_run": true
 }
 ```
 
-成功连接后，后续会话和其他 MCP 实例只需：
+确认后去掉 `dry_run`，保留**读取时的原始版本**。预览返回的 `revision` 属于拟写入的内容。如果发生冲突，先重读并检查新的差异。多项修改按顺序校验，默认每项恰好匹配一次，可用 `count` 指定次数。
+
+提交时用 `backup: true` 备份。恢复时提供 `restore_from` 和当前版本。新建文件使用 `expected_revision: "missing"` 和 `content`。支持 8 MiB 以内的 UTF-8、带 BOM 的 UTF-8 和带 BOM 的 UTF-16 文本。
+
+</details>
+
+<details>
+<summary><strong>普通命令、sudo 提权与后台任务</strong></summary>
+
+仅在获得授权后才给 `ssh_exec` 设置 `sudo: true`。提权范围包括工作目录切换和整条命令。普通操作和管理员操作请分开执行。
 
 ```json
-{ "transport": "ssh", "connection_id": "prod-web-hk" }
+{"connection_id":"lab","command":"id -u","sudo":true}
 ```
 
-`connection_list` 仅返回连接 ID、描述、活动状态和本机串口；不会返回地址、用户名、密码或私钥路径。`connection_history` 可查询持久化的 `ssh_exec` 与 `terminal_interact` 记录。
+- 常见的手写 sudo 命令会在执行前收到 `USE_SUDO_FLAG`。远端缺少 SFTP 时，先尝试普通 SSH 读取。
+- `non_interactive` 只尝试免交互提权。使用 `managed` 时，把已登记且可信的连接对应的 `ssh.sudo_password_env.lab` 设为本地**环境变量名**，由本机向服务进程提供变量值。业务命令的标准输入会收到 EOF。不要把密码写进对话、命令或终端。
+- 目标机的 sudo 策略必须允许相应的 Shell 调用。收到 `SUDO_UNAVAILABLE` 时停止，在本机核查凭据和策略。成功提权后，业务命令仍可能执行失败。托管提权仅适用于单台主机的前台命令。
+- 用 `output` 选择输出的 `head`、`tail` 或 `both`。批量执行普通前台命令时，把 `connection_id` 换成最多八个不同 ID 组成的 `connection_ids`，并行执行后按输入顺序返回。
 
-已保存的连接可以直接执行普通命令。
-
-```text
-ssh_exec(connection_id, command)
-```
-
-交互式 Shell、REPL 或 TUI 使用：
-
-```text
-connection_open -> terminal_open -> terminal_interact -> terminal_close -> connection_close
-```
-
-`terminal_interact` 默认使用 `wait: "quiet"`。仅在已知完整提示符或分隔符时使用 `wait: "until"`；`until` 是字面量，不是正则表达式。返回 `limit_reached` 时使用 `next_offset` 继续读取。
-
-原有 11 个工具名保留，新增 `remote_read`、`remote_edit` 和 `task_manage`。
-
-## 配置与安全
-
-最小配置：
-
-```yaml
-logging:
-  level: info
-  format: console
-  output: stderr
-```
-
-默认状态数据库位于 `~/.sshmcp/state.db`；可通过以下配置覆盖：
-
-```yaml
-state:
-  database_path: "/absolute/path/to/sshmcp-state.db"
-```
-
-SQLite 使用 WAL 和写入等待机制，允许同一台机器上的多个 MCP 实例共享状态。数据库包含连接参数和执行历史，必须存放在受保护的本地目录；不要将其放入 OneDrive、Dropbox、网络共享或版本控制。每次启动时，服务只导入数据库中缺少的 `hosts` 项。同一 ID 的目标或认证信息不一致时会停止启动并提示冲突。需要相互隔离的项目请使用不同的 ID 或独立的数据库绝对路径。升级前先关闭旧进程。运行中请保留数据库旁的锁文件。
-
-### 多个 IDE 共用与文件传输
-
-- 本地文件和密钥使用本机路径。即使 IDE 运行在 Windows，`remote_path` 和 POSIX `working_dir` 也使用 `/`。传输和删除时请使用不含 `..` 的路径。服务会拒绝含反斜杠或 Windows 盘符的远程路径。请核实建议路径后再重试。Shell 命令和终端原始输入保持原样。
-- 多个实例同时首次注册同一 ID 时，只有一个成功，其余收到冲突或占用提示。活动会话归各自进程所有。历史可通过 `instance_id` 区分来源。出现 `history_warning` 时，操作可能已经执行，切勿为了补历史而重复执行。
-- 传输按文件提交。新文件默认使用私有权限。替换时会尽量保留原文件的普通权限位，所有者与 ACL 可能变化。多个显式覆盖以最后一次成功替换为准。目录传输中途失败时，之前已完成的文件会保留。
-- 禁止覆盖的上传需要服务端支持 `hardlink@openssh.com`，允许覆盖的上传需要 `posix-rename@openssh.com`。缺少对应扩展时会报错。首次创建配置和禁止覆盖的本地写入需要文件系统支持硬链接。递归传输遇到符号链接条目会停止。强制结束进程可能留下 `.sshmcp-*.tmp`，清理前请确认没有正在进行的传输。
-
-详见 [QA 验证记录和复测方法](QA.md)。
-
-完整字段见 [config.example.yaml](config.example.yaml)。安全问题和凭据处理规则见 [SECURITY.md](SECURITY.md)。
-
-## 串口
-
-先调用 `connection_list` 获取本机可见串口，再通过 `connection_open` 建立连接：
+在可信项目中运行无敏感信息、无需交互的长任务，可以这样调用 `ssh_exec`。
 
 ```json
-{
-  "transport": "serial",
-  "device": "/dev/ttyUSB0",
-  "baud_rate": 115200,
-  "data_bits": 8,
-  "parity": "none",
-  "stop_bits": "1"
-}
+{"connection_id":"lab","command":"make test","working_dir":"/opt/app","background":true}
 ```
 
-在 Linux 上，运行服务的账户必须具有设备访问权限，通常需要加入 `dialout` 组后重新登录。
+保存返回的 `task_id`。使用同一远端账户时，可通过 `task_manage` 执行 `list`、`status`、`read`、`wait`、`cancel` 和 `forget`。按 `next_offset` 字节偏移续读。跨 UTF-8 字符边界的内容可能以 Base64 返回。等待超时后仍可继续查询。
 
-## 开发与维护
+远端需要可写的 `$HOME`、POSIX Shell 及 `setsid`、`nohup`、`mkfifo`、`head`、`tail`、`base64` 等工具。合并输出的前 16 MiB 保存在 `$HOME/.sshmcp-v2-jobs`，任务结束后用 `forget` 清理。设备重启或系统清理登录会话可能终止任务。取消操作可能无法终止已脱离进程组的子进程。
+
+</details>
+
+<details>
+<summary><strong>Windows 路径、文件传输和增量同步</strong></summary>
+
+- 本地文件和密钥按本机路径填写。即使 IDE 在 Windows 上，远端 POSIX 的 `path`、`remote_path` 和 `working_dir` 也统一用 `/`。传输和删除路径避免使用 `..`。服务会拒绝带反斜杠或盘符的远端路径字段。Shell 命令和终端输入按原文传递。
+- 用 `sftp_transfer` 上传和下载。单文件上传可用 `expected_revision` 防止覆盖新版本。用 `sftp_manage` 执行 `list`、`stat`、`mkdir`、`rename` 和 `delete`。列表支持 `offset` 和 `limit` 分页。重命名时目标不能已存在。
+- 从本地向远端同步目录时，先传 `operation: "sync"` 和 `dry_run: true`，按需加上 `exclude` 排除规则。服务优先通过远端 SHA-256 比较，缺少工具时通过 SFTP 读取校验。确认后携带 `plan_revision` 提交。更新已有文件需要 `overwrite: true`。清理额外普通文件还需要 `delete_extra: true` 和已审核的完整计划，最多 100 项变更。不会自动删除目录。
+- 传输按文件提交。无版本条件的显式覆盖以最后一次成功替换为准。新文件默认使用私有权限。替换时尽量保留普通权限位，所有者和 ACL 可能变化。目录传输中断后，已完成的文件会保留。
+- 禁止覆盖的上传需要 `hardlink@openssh.com`，允许覆盖的上传需要 `posix-rename@openssh.com`，缺少对应扩展时会报错。本地首次创建配置和禁止覆盖的写入需要硬链接支持。递归传输拒绝符号链接。清理残留的 `.sshmcp-*.tmp` 之前，请先确认没有正在进行的传输。
+
+</details>
+
+<details>
+<summary><strong>交互式 Shell、全屏程序与串口</strong></summary>
+
+用 `terminal_open` 打开终端，调用 `terminal_interact` 收发内容，结束后用 `terminal_close` 释放。SSH 全屏程序用 `profile: "tui"` 配合 `terminal_view`。默认以 `quiet` 模式等待输出。已知完整提示符时可用 `until` 匹配字面文本。收到 `limit_reached` 后从 `next_offset` 续读。
+
+先用 `connection_list` 查看本机串口，再用下面的参数调用 `connection_open`，将返回的 ID 交给 `terminal_open`。
+
+```json
+{"transport":"serial","device":"/dev/ttyUSB0","baud_rate":115200,"data_bits":8,"parity":"none","stop_bits":"1"}
+```
+
+运行 SSH MCP 的账户需要设备访问权限。Linux 上可能需要加入 `dialout` 组。关闭串口终端会一并释放串口。
+
+</details>
+
+## 本地状态与安全
+
+**能使用连接档案，就能以对应账户操作主机。** `~/.sshmcp/state.db` 可能包含认证信息和执行历史。请存放在受保护的本地磁盘，远离云同步目录、共享盘和 Git。保留数据库旁的锁文件。需要隔离不同项目时，分别设置独立的 `state.database_path` 绝对路径。
+
+启动时仅导入 YAML 中尚未登记的档案。已有 ID 的目标或凭据发生冲突会中止启动。共用本地数据库的进程之间会协调写入，其他电脑和直接执行的 Shell 命令仍可能同时修改文件。
+
+按 `主机名:端口` 在 `ssh.pins` 中设置的可信 SHA-256 指纹优先级最高。其后依次为 `ssh.known_hosts`、`SSHMCP_KNOWN_HOSTS` 和默认主机密钥文件。指纹异常变化时应通过独立渠道核实。[安全说明](SECURITY.md)
+
+## 构建与测试
+
+使用 Go 1.25 或更新版本。Windows 下请将输出文件名改为 `sshmcp.exe`。
 
 ```bash
+git clone https://github.com/Cigarliu/ssh-mcp-server.git
+cd ssh-mcp-server
+go build -o sshmcp ./cmd/server
 go test ./...
 go vet ./...
-go test -race ./...
 ```
 
-本地 SSH 与串口集成测试均为显式 opt-in，不会在默认测试中访问设备或读取真实凭据。
-
-维护者推送版本 tag 后，GitHub Actions 会构建 Linux（amd64、arm64）、macOS（amd64、arm64）和 Windows（amd64、arm64）归档，并创建对应 Release：
-
-```bash
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push origin vX.Y.Z
-```
-
-发布构建会将 tag 注入 MCP 的服务版本。GitHub Release 页面是各版本的变更说明与下载入口。
-
-## License
-
-See [LICENSE](LICENSE).
+支持竞态检测的平台可运行 `go test -race ./...`。SSH 和串口集成测试需显式启用。[复测步骤](QA.md) · [GitHub Actions](https://github.com/Cigarliu/ssh-mcp-server/actions/workflows/go.yml) · [MIT 许可证](LICENSE)

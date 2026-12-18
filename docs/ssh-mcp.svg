@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="336" viewBox="0 0 1200 336" role="img" aria-labelledby="title desc">
+  <title id="title">SSH MCP</title>
+  <desc id="desc">A terminal on three layers of glass connected to circuit traces. Shell, SFTP and serial tools for the Model Context Protocol.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".45">
+      <stop stop-color="#07111f"/><stop offset=".56" stop-color="#0a1b32"/><stop offset="1" stop-color="#0d132c"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#0d6d94" stop-opacity=".9"/><stop offset=".56" stop-color="#104e85" stop-opacity=".44"/><stop offset="1" stop-color="#102554" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ice" x1=".07" x2=".92" y2=".4">
+      <stop stop-color="#91fff0"/><stop offset=".53" stop-color="#50e0ec"/><stop offset="1" stop-color="#68b5ff"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#4af8ec"/><stop offset=".24" stop-color="#1277af"/><stop offset=".47" stop-color="#54d4f9"/><stop offset=".51" stop-color="#aafdfa"/><stop offset=".59" stop-color="#288dda"/><stop offset="1" stop-color="#7e91ff"/>
+    </linearGradient>
+    <linearGradient id="side">
+      <stop stop-color="#1884a4"/><stop offset=".05" stop-color="#105078"/><stop offset=".39" stop-color="#0e416b"/><stop offset=".485" stop-color="#17729a"/><stop offset=".505" stop-color="#2584af"/><stop offset=".58" stop-color="#173567"/><stop offset=".94" stop-color="#112356"/><stop offset="1" stop-color="#3854a3"/>
+    </linearGradient>
+    <linearGradient id="top" x1=".1" y1=".14" x2=".83" y2=".95">
+      <stop stop-color="#216c8c"/><stop offset=".3" stop-color="#144570"/><stop offset=".72" stop-color="#162d62"/><stop offset="1" stop-color="#324592"/>
+    </linearGradient>
+    <linearGradient id="line">
+      <stop stop-color="#55fded" stop-opacity="0"/><stop offset=".45" stop-color="#4dded9"/><stop offset=".7" stop-color="#569afb"/><stop offset="1" stop-color="#677bff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop offset=".40"/><stop offset=".64" stop-color="white"/><stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <mask id="right"><rect width="1200" height="336" fill="url(#fade)"/></mask>
+    <pattern id="grid" width="80" height="40" patternUnits="userSpaceOnUse" x="20" y="4">
+      <path d="M0 20 40 0 80 20 40 40Z" fill="none" stroke="#6faffa" stroke-opacity=".12"/>
+      <path d="M38 0h4M38 40h4M0 19v2M80 19v2" stroke="#96cdff" stroke-opacity=".4"/>
+    </pattern>
+    <filter id="glow" x="-50%" y="-100%" width="200%" height="300%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <clipPath id="frame"><rect width="1200" height="336" rx="22"/></clipPath>
+    <path id="face" d="M-146-9 -20-72Q0-82 20-72L146-9Q164 0 146 9L20 72Q0 82-20 72L-146 9Q-164 0-146-9Z"/>
+    <path id="edge" d="M-155 0Q-155 5-146 9L-20 72Q0 82 20 72L146 9Q155 5 155 0V18Q155 23 146 27L20 90Q0 100-20 90L-146 27Q-155 23-155 18Z"/>
+    <g id="layer" stroke="url(#rim)" stroke-width="1.6">
+      <use href="#edge" fill="url(#side)"/>
+      <use href="#face" fill="url(#top)"/>
+      <path d="m-129 26 40 20" stroke="#5cfbe5" stroke-linecap="round" stroke-width="4" stroke-dasharray="1 9"/>
+      <path d="m117 32 18-9m-27 13.5 2-1" stroke="#a4d2ff" stroke-linecap="round" stroke-width="3"/>
+    </g>
+    <g id="port">
+      <ellipse rx="11" ry="6" fill="currentColor" opacity=".55" filter="url(#glow)"/>
+      <ellipse rx="9" ry="5" fill="#092440" stroke="currentColor" stroke-width="1.5"/>
+      <ellipse rx="4.5" ry="2.4" fill="currentColor"/>
+    </g>
+    <g id="rays" fill="none" stroke-linejoin="round">
+      <path d="M445 46h161l90 45h70l120 60M456 271h136l88-44h92l65-32M490 286h111l89-44h96l60-30M577 162h93l83-41h80M504 174h177l80-40h85M688 349l136-68h130l64 32h115"/>
+      <path d="M944 167l155-78h68l74-37M980 166l131-65h64l69-35M939 195l127 63h67l93 47M954 188l114 57h73l89 45M979 151l106 53h122M1008 147l87 43h68l65-32M876 94l122-61V-9M844 84 740 32h-53L612-6"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="336" fill="url(#bg)"/>
+    <ellipse cx="897" cy="169" rx="437" ry="289" fill="url(#aura)"/>
+    <g mask="url(#right)">
+      <rect width="1200" height="336" fill="url(#grid)"/>
+      <use href="#rays" stroke="url(#line)" opacity=".42" stroke-width="1.5"/>
+      <use href="#rays" stroke="url(#line)" stroke-width="3" stroke-dasharray="50 480" opacity=".72"/>
+      <g color="#69f9ed">
+        <use href="#port" x="606" y="46"/><use href="#port" x="688" y="153"/>
+        <use href="#port" x="592" y="271"/><use href="#port" x="740" y="32"/><use href="#port" x="690" y="242"/>
+      </g>
+      <g color="#8abaff">
+        <use href="#port" x="1099" y="89"/><use href="#port" x="1133" y="258"/>
+        <use href="#port" x="1095" y="190"/><use href="#port" x="998" y="33"/><use href="#port" x="1018" y="313"/>
+      </g>
+    </g>
+    <g transform="translate(889 116)">
+      <use href="#face" y="100" fill="#09183b" opacity=".9" filter="url(#glow)"/>
+      <use href="#layer" y="85"/>
+      <use href="#face" y="74" fill="#23beff" opacity=".6" filter="url(#glow)"/>
+      <use href="#layer" y="43"/>
+      <use href="#face" y="30" fill="#35e9ff" opacity=".65" filter="url(#glow)"/>
+      <use href="#layer"/>
+      <use href="#face" fill="none" stroke="url(#ice)" stroke-width="2.5"/>
+      <use href="#face" transform="scale(.9)" fill="none" stroke="#81e5fe" stroke-width="1" opacity=".42"/>
+      <path d="M-141-1 -17-63Q0-72 17-63L56-44 -66 33Z" fill="#9fefed" opacity=".05"/>
+      <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <path d="M-46-25 -12 0 -46 25M6 25h43" stroke="#4ff7ff" stroke-width="19" filter="url(#glow)" opacity=".65"/>
+        <path d="M-46-25 -12 0 -46 25M6 25h43" stroke="#e7ffff" stroke-width="12"/>
+      </g>
+    </g>
+    <g transform="translate(72 64)">
+      <path d="M1-4h29M1 3h18" stroke="#5ef4e3" stroke-width="3.2" stroke-linecap="round"/>
+      <text x="46" y="6" font-family="ui-monospace,Consolas,'Liberation Mono',monospace" font-size="18" font-weight="bold" letter-spacing="2.3" fill="#94cfdf">MODEL CONTEXT PROTOCOL</text>
+      <g transform="translate(0 137) scale(.94)" fill="#f4fbff" aria-label="SSH MCP">
+        <path id="s" d="M39 2C15 2 1-10 0-29H20C21-20 28-15 40-15C51-15 57-19 57-26C57-33 51-36 38-39L30-41C12-45 3-53 3-68C3-85 18-97 39-97C61-97 75-86 76-68H56C55-76 49-80 39-80C29-80 23-76 23-70C23-64 28-61 41-58L50-56C69-52 78-43 78-29C78-10 63 2 39 2Z"/>
+        <use href="#s" x="85"/>
+        <path d="M174 0V-95H195V-57H234V-95H255V0H234V-39H195V0Z"/>
+        <path fill="url(#ice)" fill-rule="evenodd" d="M298 0V-95H324L350-31 376-95H402V0H382V-60L358 0H342L318-60V0Z M502-62H481C479-73 472-79 460-79C444-79 435-67 435-47C435-28 444-16 460-16C471-16 479-22 481-33H502C499-11 482 2 460 2C431 2 414-18 414-47C414-77 433-97 460-97C484-97 499-83 502-62Z M515 0V-95H553C576-95 589-83 589-63C589-43 575-30 552-30H536V0Z M536-47H552C563-47 568-53 568-63C568-73 563-78 552-78H536Z"/>
+      </g>
+      <g transform="translate(2 192)" fill="none" stroke="#72e4e0" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+        <path d="m0-10 10 10-10 10m15 0h12"/>
+        <path d="M165-10h11l5 5h14v16h-30zM165-3h30"/>
+        <path d="M327-9h30l-4 19h-22zM334-3h.1m7.9 0h.1m7.9 0h.1M338 4h.1m7.9 0h.1" />
+        <g stroke="none" fill="#d8e7f5" font-family="Arial,Helvetica,sans-serif" font-weight="500" font-size="28" letter-spacing=".6">
+          <text x="40" y="10">Shell</text><text x="209" y="10">SFTP</text><text x="372" y="10">Serial</text>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

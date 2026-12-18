@@ -1,58 +1,102 @@
-# SSH MCP Server 2.0 RC1
+<p align="center">
+  <img src="docs/ssh-mcp.svg" width="100%" alt="SSH MCP — Shell, SFTP and serial tools for the Model Context Protocol">
+</p>
 
-**English** | [简体中文](README.zh-CN.md)
+<p align="center">
+  <strong>SSH MCP gives coding agents a remote shell, a file editor and a serial console.</strong><br>
+  Run one binary locally. Share profiles across IDEs and follow remote jobs after reconnecting.
+</p>
 
-A stdio MCP server for AI clients that need SSH command execution, file transfer, interactive terminals, and serial consoles. Connection profiles and execution history are shared by MCP instances on the same machine. After a profile is registered, models operate through a stable connection ID instead of receiving saved targets, usernames, or authentication details again.
+<p align="center">
+  <a href="https://github.com/Cigarliu/ssh-mcp-server/releases/tag/v2.0.0-rc.1"><strong>Get 2.0 RC1</strong></a> &nbsp; · &nbsp;
+  <a href="#quick-start">Setup</a> &nbsp; · &nbsp;
+  <a href="#tool-guide">Tools</a> &nbsp; · &nbsp;
+  <a href="README.zh-CN.md"><strong>简体中文</strong></a>
+</p>
 
-## Highlights
+## Two IDEs, one config file
 
-- SSH command execution, SFTP transfer, and directory management.
-- SSH shell/TUI and serial terminals with controlled read/write turns, stream offsets, and explicit completion states.
-- SQLite-backed connection profiles and execution history that survive restarts and are shared across local MCP instances.
-- A fixed, model-oriented surface of fourteen everyday tools.
-- Strict stdio boundaries: MCP data uses stdout only; logs use stderr only.
+> On `lab`, change `timeout` from 30 to 45 in `/opt/app/config.ini`. Show me the diff before writing.
 
-## 2.0 migration and tool guide
-
-The candidate builds as one standalone executable for Linux, Windows and macOS on amd64 and arm64. Remote command examples assume a POSIX shell. Stop old instances and back up the local database before switching every IDE to the new binary.
-
-**Host verification is mandatory.** Provision trusted entries in `~/.ssh/known_hosts`, set `ssh.known_hosts` or `SSHMCP_KNOWN_HOSTS`, or configure a verified fingerprint in `ssh.pins` under the exact `host:port` key. A configured pin takes precedence. Verify new or changed keys independently. Tools cannot disable verification.
-
-**Elevation is explicit.** For an authorized administrator check, call `ssh_exec` with `{"connection_id":"lab","command":"id -u","sudo":true}`. Omit any literal sudo prefix. The flag covers the entire command, including a working directory change. Split mixed-privilege operations. Common manual invocations return `USE_SUDO_FLAG` before dispatch.
-
-- Set `ssh.sudo_password_env.lab` to the **name** of a locally provided environment variable for a pre-provisioned, trusted profile. Never paste a password into the chat, command, or terminal. No managed injection occurs in raw terminals, file operations, background or batch calls.
-- `managed` uses stdin with a fresh challenge. The payload receives EOF. `non_interactive` only tries noninteractive sudo. Policy must permit the requested shell invocation. Keep least-privilege policies in place. Stop on `SUDO_UNAVAILABLE`. A nonzero command exit after successful elevation is a command failure. Never replay uncertain execution or a missing history entry.
-- For ordinary work, use a saved ID directly. SSH tools reconnect on demand. `connection_open` probes POSIX environment and SFTP capabilities. Set `probe=false` to skip the shell probe or `refresh=true` to refresh. Shell-only hosts are supported. `connection_list(compact=true, include_shared=true)` distinguishes local activity from shared machine activity.
-- `connection_history` accepts `summary`, `instance_id` and `before_id`. Set `sensitive=true` for a private command or terminal interaction. Optional history limits apply per connection on write. `ssh_exec` supports head/tail/both output selection or up to eight explicit `connection_ids` for a foreground batch.
-- `remote_read` accepts `path`, one-based `start_line` and `end_line`, and a literal `contains` filter. Use the full document revision for `remote_edit.expected_revision`. Sequential `edits` have `old_text`, `new_text` and an expected `count` (default one). Use `dry_run` for a bounded preview. Set `backup` or restore with `restore_from` and the current revision. New files require `"missing"` and `content`. The text limit is 8 MiB. UTF-8, UTF-8 BOM and UTF-16 BOM are supported.
-- On `VERSION_CONFLICT` re-read and merge before resubmitting. Publication locks coordinate processes sharing a local database. External writers, other machines, and arbitrary shell input can still race. Single-file uploads optionally accept an expected revision.
-- `sftp_transfer(operation="sync")` compares a local directory with the remote using SHA-256. Remote checksums avoid unnecessary downloads when available. Supply exclusion globs, inspect `dry_run` and submit the returned `plan_revision`. Updates require `overwrite`. Removing extra regular files requires `delete_extra` and a complete reviewed plan (at most 100 changes). Directories are never pruned. `sftp_manage` adds stat, rename to an unused destination and list offsets.
-- `ssh_exec(background=true)` runs a non-sensitive detached job. `task_manage` supports list, status, read, wait, cancel and forget. Resume with a task ID and byte offset after a reconnect. Partial UTF-8 chunks may be Base64. The remote account needs writable `$HOME/.sshmcp-v2-jobs`, POSIX shell utilities, setsid, nohup, mkfifo, head, tail and base64. Only the first 16 MiB of merged output are retained. Forget completed jobs to clear logs. Cancel targets the child group. Logout policy, reboot or power loss can terminate the job. Detached descendants may survive cancellation.
-- `ssh.jump_hosts` maps saved targets to one saved hop. `connection_open.forward_port` forwards a remote loopback port to an ephemeral local loopback port until the SSH connection closes.
-
-## Install
-
-**For this candidate, use the PR artifact or build from source.** Download the archive for your platform, extract it, and place `sshmcp` (`sshmcp.exe` on Windows) in a stable directory. Configuration examples and documentation are in this repository.
-
-Building from source requires Go `1.25.0` or newer:
-
-```bash
-git clone https://github.com/Cigarliu/ssh-mcp-server.git
-cd ssh-mcp-server
-git switch feat/ssh-mcp-v2
-go build -o sshmcp ./cmd/server
+```diff
+@@ line 2 @@
+-timeout=30
++timeout=45
 ```
 
-On first start, the server writes a default configuration when none exists:
+Another IDE changes the port while you review the diff. **SSH MCP rejects the stale edit** with `VERSION_CONFLICT`. Your agent can read the latest file, keep the new port and preview the timeout change again.
 
-- Windows: `%USERPROFILE%\.sshmcp\config.yaml`
-- macOS/Linux: `~/.sshmcp/config.yaml`
+## Quick start
 
-Pass `-config <path>` to use a different file.
+### 1. Download the binary
 
-## MCP Client Configuration
+Choose the machine **running your IDE**, even if the SSH target runs a different OS. Extract `sshmcp` or `sshmcp.exe` to a permanent location. The remote host needs no MCP installation.
 
-Register the binary as a stdio MCP server. For example, on Windows:
+| Platform | x64 · AMD64 | ARM64 |
+| --- | --- | --- |
+| **Windows** | [x64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_amd64.zip) | [ARM64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_arm64.zip) |
+| **macOS** | [Intel · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_amd64.tar.gz) | [Apple silicon · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_arm64.tar.gz) |
+| **Linux** | [x64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_amd64.tar.gz) | [ARM64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_arm64.tar.gz) |
+
+[SHA256SUMS](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/SHA256SUMS) · [All releases](https://github.com/Cigarliu/ssh-mcp-server/releases) · [1.0.6 docs](https://github.com/Cigarliu/ssh-mcp-server/tree/v1.0.6)
+
+**Upgrading from 1.x?** Stop every old instance, back up `~/.sshmcp` and any custom state database, then switch all IDEs together. This guide covers **2.0 RC1**, a pre-release.
+
+### 2. Save a host locally
+
+Verify the SSH host key independently and add it to `~/.ssh/known_hosts`. Save the following in `~/.sshmcp/config.yaml` (`%USERPROFILE%\.sshmcp\config.yaml` on Windows). Replace the sample host, user and key path. Use an account with only the permissions you need.
+
+```yaml
+hosts:
+  lab:
+    host: lab.example.org
+    port: 22
+    username: deploy
+    private_key_path: ~/.ssh/id_ed25519
+    description: Linux test host
+```
+
+`lab` is the name your agent will use. Keep private keys and passwords out of chat. If you already have a `hosts` map, add `lab` to it. [Full configuration example](config.example.yaml)
+
+### 3. Connect your IDE
+
+Choose one **stdio** configuration. Replace both absolute paths and merge the entry into your existing settings. The explicit `-config` path keeps the choice of config independent of the working directory.
+
+<details>
+<summary><strong>Codex</strong> &nbsp; · &nbsp; <code>config.toml</code></summary>
+
+```toml
+[mcp_servers.ssh-mcp]
+command = 'C:\Tools\sshmcp\sshmcp.exe'
+args = ['-config', 'C:\Users\you\.sshmcp\config.yaml']
+```
+
+[Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+
+</details>
+
+<details>
+<summary><strong>OpenCode</strong> &nbsp; · &nbsp; <code>opencode.json</code></summary>
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "ssh-mcp": {
+        "type": "local",
+        "command": ["/usr/local/bin/sshmcp", "-config", "/home/you/.sshmcp/config.yaml"]
+      }
+    }
+  }
+}
+```
+
+[OpenCode local server configuration](https://opencode.ai/docs/mcp-servers/)
+
+</details>
+
+<details>
+<summary><strong>Other JSON clients</strong> &nbsp; · &nbsp; <code>mcpServers</code></summary>
 
 ```json
 {
@@ -65,116 +109,134 @@ Register the binary as a stdio MCP server. For example, on Windows:
 }
 ```
 
-On macOS or Linux, use the corresponding absolute paths. Do not make a stdio MCP server request a sudo password at startup: it consumes stdin and breaks the MCP handshake.
+</details>
 
-## Connections and History
+### 4. Check the connection
 
-For a first direct SSH connection, the model should create a short, stable, readable `connection_id` and a user-facing `description`:
+> Run `uname -s` on `lab` as the current user. Return the output and exit code. Do not change anything.
+
+After restarting the client, look for 14 tools. The agent can call `ssh_exec` directly with the arguments below. On a Linux target, expect `Linux` and exit code `0`.
+
+```json
+{"connection_id":"lab","command":"uname -s"}
+```
+
+## Tool guide
+
+Pick a task below. A saved `connection_id` reopens SSH on demand. Interactive terminals use a `terminal_id` local to the process that opened them.
+
+| Task | Tools |
+| --- | --- |
+| Find a host or review history | `connection_list` · `connection_open` · `connection_close` · `connection_history` |
+| Run commands and follow jobs | `ssh_exec` · `task_manage` |
+| Read, preview and edit text | `remote_read` · `remote_edit` |
+| Transfer and sync files | `sftp_transfer` · `sftp_manage` |
+| Use a shell, TUI or serial port | `terminal_open` · `terminal_interact` · `terminal_view` · `terminal_close` |
+
+<details>
+<summary><strong>Profiles, history and jump hosts</strong></summary>
+
+- Call `connection_list` with `compact: true` and `include_shared: true` to see which IDs are in use. `active` refers to this process. `active_on_machine` includes other processes using the same local database. The list omits saved hostnames, usernames, key paths and credentials.
+- `connection_open` with `{"transport":"ssh","connection_id":"lab"}` probes the environment. Set `probe: false` to skip the shell probe or `refresh: true` to update it. Hosts without SFTP can still run commands. A first direct SSH registration needs a unique ID, description, host, username and authentication. It persists only after success.
+- `ssh.jump_hosts` maps a saved target ID to one saved hop. Pass `forward_port` to `connection_open` to map a remote loopback service to a temporary local port on `127.0.0.1`. Closing the connection releases local sessions and forwards but preserves the profile.
+- Filter history by `instance_id`, page with `before_id` or omit output with `summary: true`. For sensitive foreground commands or terminal turns, set `sensitive: true` to skip history. Commands and output can still appear in the client. Optional retention limits apply per connection on write.
+- A timeout, an unknown outcome or a `history_warning` may follow successful execution. Check remote state before repeating any command.
+
+</details>
+
+<details>
+<summary><strong>Editing a file without losing another change</strong></summary>
+
+Call `remote_read` with `connection_id` and `path`. You can request one-based `start_line` and `end_line` or use a literal `contains` filter. Check `partial_line` for long lines. The returned `revision` covers the whole file.
+
+For the opening example, replace `sha256:…` with that revision and send this preview to `remote_edit`.
 
 ```json
 {
-  "transport": "ssh",
-  "connection_id": "prod-web-hk",
-  "description": "Hong Kong production web server for deployments and log triage",
-  "host": "203.0.113.10",
-  "username": "deploy",
-  "private_key": "~/.ssh/id_ed25519"
+  "connection_id": "lab",
+  "path": "/opt/app/config.ini",
+  "expected_revision": "sha256:…",
+  "edits": [{"old_text": "timeout=30", "new_text": "timeout=45"}],
+  "dry_run": true
 }
 ```
 
-After a successful connection, later conversations and MCP instances need only:
+To apply an approved change, remove `dry_run` and keep the **original read revision**. The preview's revision describes the proposed file. On conflict, read again and review the new diff. Each edit must match exactly once unless you specify `count`.
+
+Use `backup: true` when applying, or `restore_from` with the current revision to restore a backup. To create a file, use `expected_revision: "missing"` with `content`. Text editing supports up to 8 MiB of UTF-8 or BOM-marked UTF-16, including UTF-8 with BOM.
+
+</details>
+
+<details>
+<summary><strong>Commands, explicit sudo and background jobs</strong></summary>
+
+For an authorized administrator check, pass plain command text to `ssh_exec`. Elevation applies to the whole command, including the working directory change. Split mixed-privilege steps.
 
 ```json
-{ "transport": "ssh", "connection_id": "prod-web-hk" }
+{"connection_id":"lab","command":"id -u","sudo":true}
 ```
 
-`connection_list` returns only IDs, descriptions, active state, and locally visible serial ports. It never returns saved addresses, usernames, passwords, or private-key paths. `connection_history` reads durable `ssh_exec` and `terminal_interact` records.
+- Common handwritten sudo invocations return `USE_SUDO_FLAG` before execution. A missing SFTP subsystem alone is no reason to elevate.
+- `non_interactive` tries noninteractive sudo. For `managed`, set `ssh.sudo_password_env.lab` to the **name** of a local environment variable on an already trusted profile. Supply it to the server outside chat. The command receives EOF on stdin. Never enter a password in command text or a terminal prompt.
+- The target must allow the shell invocation through its sudo policy. On `SUDO_UNAVAILABLE`, stop and check locally. An elevated program can still exit with an error. Managed elevation applies only to single-host foreground commands.
+- Use `output` to select `head`, `tail` or `both`. To run the same unprivileged foreground command in parallel, replace `connection_id` with up to eight distinct `connection_ids`. Results follow input order.
 
-For a saved ID, a single call is enough.
-
-```text
-ssh_exec(connection_id, command)
-```
-
-For interactive shells, REPLs, and TUIs:
-
-```text
-connection_open -> terminal_open -> terminal_interact -> terminal_close -> connection_close
-```
-
-`terminal_interact` defaults to `wait: "quiet"`. Use `wait: "until"` only for a known complete prompt or delimiter; `until` is a literal, not a regular expression. When the result is `limit_reached`, continue with `next_offset`.
-
-## Tool Surface
-
-The fourteen tools include the original eleven plus `remote_read`, `remote_edit` and `task_manage`. Use `connection_id` for SSH and `terminal_id` for a local interactive handle.
-
-## Configuration and Security
-
-Minimal configuration:
-
-```yaml
-logging:
-  level: info
-  format: console
-  output: stderr
-```
-
-The default state database is `~/.sshmcp/state.db`. Override it when needed:
-
-```yaml
-state:
-  database_path: "/absolute/path/to/sshmcp-state.db"
-```
-
-SQLite uses WAL and a write wait so several MCP instances on the same machine can share state. The database contains connection parameters and execution history. Keep it in a protected local directory; never place it in OneDrive, Dropbox, a network share, or source control. On startup, missing `hosts` entries are imported from YAML. If a saved ID points to another target or uses different credentials, startup stops with a conflict. Use distinct IDs or separate absolute database paths for isolated projects. Shut down old instances before upgrading. Keep the database and companion lock files together.
-
-### Concurrent clients and file transfers
-
-- Use native paths for `local_path` and local keys. Use forward slashes for `remote_path` and POSIX `working_dir`, even from Windows. Avoid `..` in transfer and delete paths. Ambiguous Windows paths are rejected. Review corrections before retrying. Raw shell commands and interactive input retain their original semantics.
-- Overlapping first registrations of one ID produce one owner and an explicit conflict. Live sessions remain process-local. History includes an `instance_id`. A `history_warning` means the operation may already have run. Do not replay it just to recover history.
-- Transfers publish each completed file separately. New files default to private permissions. Replacement preserves ordinary destination permission bits where supported, but may change ownership or ACLs. Concurrent explicit overwrites use the last successful replacement. A failed directory transfer can leave previously completed files.
-- No-replace uploads require `hardlink@openssh.com`, overwrite uploads require `posix-rename@openssh.com`. A missing extension fails the operation. First-time config creation and local no-replace publication need hard-link support. Recursive transfers reject symlink entries. A killed process may leave a hidden `.sshmcp-*.tmp` file. Check that no transfer is active before removing it.
-
-See [QA.md](QA.md) for validation and reproduction steps.
-
-See [config.example.yaml](config.example.yaml) for all fields. See [SECURITY.md](SECURITY.md) for security reporting and credential handling.
-
-## Serial
-
-Use `connection_list` to find locally visible serial ports, then open one with `connection_open`:
+For a non-sensitive, non-interactive job in a trusted project, use `ssh_exec` with `background: true`.
 
 ```json
-{
-  "transport": "serial",
-  "device": "/dev/ttyUSB0",
-  "baud_rate": 115200,
-  "data_bits": 8,
-  "parity": "none",
-  "stop_bits": "1"
-}
+{"connection_id":"lab","command":"make test","working_dir":"/opt/app","background":true}
 ```
 
-On Linux, the account running the server needs device access, commonly by joining the `dialout` group and signing in again.
+Save the returned `task_id`. On the same account, `task_manage` supports `list`, `status`, `read`, `wait`, `cancel` and `forget`. Continue reading from `next_offset` in bytes. Partial UTF-8 may come back as Base64. A wait timeout only ends the wait.
 
-## Development and Maintenance
+The host needs a writable `$HOME`, a POSIX shell and utilities including `setsid`, `nohup`, `mkfifo`, `head`, `tail` and `base64`. The first 16 MiB of combined output remain under `$HOME/.sshmcp-v2-jobs` until you forget the finished job. Reboots and session cleanup can stop jobs. Detached descendants may survive cancellation.
+
+</details>
+
+<details>
+<summary><strong>Windows paths, SFTP and incremental sync</strong></summary>
+
+- Use native paths for local files and keys. Use `/` for POSIX `path`, `remote_path` and `working_dir`, even from Windows. Avoid `..` in transfer and delete paths. The server rejects ambiguous remote path fields. Raw shell commands and terminal input pass through unchanged.
+- `sftp_transfer` supports upload and download. Optional `expected_revision` protects a single upload. `sftp_manage` offers `list`, `stat`, `mkdir`, `rename` and `delete`. Page through listings with `offset` and `limit`. Rename requires an unused destination.
+- To sync a directory from local to remote, use `operation: "sync"` with `dry_run: true`. Supply `exclude` globs as needed. The server compares SHA-256 hashes, reading via SFTP if remote hashing is unavailable. Review the plan and submit its `plan_revision`. Updates require `overwrite: true`. Pruning extra regular files also requires `delete_extra: true` and a complete reviewed plan of up to 100 changes. Directories are never pruned.
+- Transfer commits are per file. Explicit unconditional overwrites use the last successful replacement. Newly created files default to private permissions. Ordinary permission bits are preserved where supported, ownership and ACLs can change. Earlier files remain after an interrupted directory transfer.
+- No-replace uploads need `hardlink@openssh.com`, replacements need `posix-rename@openssh.com`. Missing extensions fail the operation. Local first-time configuration and no-replace publication require hard-link support. Recursive transfers reject symlinks. Check for active transfers before cleaning up abandoned `.sshmcp-*.tmp` files.
+
+</details>
+
+<details>
+<summary><strong>Shells, full-screen programs and serial consoles</strong></summary>
+
+Open a shell with `terminal_open`, exchange input and output with `terminal_interact`, then call `terminal_close`. Use `profile: "tui"` and `terminal_view` for full-screen SSH programs. The default wait mode is `quiet`. Use `until` for a known literal prompt. On `limit_reached`, continue from `next_offset`.
+
+Discover local serial ports with `connection_list`. Pass one to `connection_open`, then use its returned ID with `terminal_open`.
+
+```json
+{"transport":"serial","device":"/dev/ttyUSB0","baud_rate":115200,"data_bits":8,"parity":"none","stop_bits":"1"}
+```
+
+The account running SSH MCP needs access to the device. On Linux this may require the `dialout` group. Closing the serial terminal releases the port.
+
+</details>
+
+## Local state and trust
+
+**Treat access to a profile as access to that account.** Keep `~/.sshmcp/state.db` on a protected local disk, away from sync folders, shared drives and Git. It can contain authentication data and execution history. Keep its lock files in place. Set distinct absolute `state.database_path` values to isolate projects.
+
+At startup, the server imports missing profiles from YAML. A conflicting target or credential for an existing ID stops startup. Cooperating local processes coordinate writes through the same database. Other machines and direct shell writes can still race.
+
+A verified SHA-256 pin under `ssh.pins` for the exact `host:port` takes precedence over `ssh.known_hosts`, `SSHMCP_KNOWN_HOSTS` and the default host file. Verify unexpected changes independently. [Security policy](SECURITY.md)
+
+## Build and test
+
+Use Go 1.25 or newer. On Windows, use `sshmcp.exe` as the output name.
 
 ```bash
+git clone https://github.com/Cigarliu/ssh-mcp-server.git
+cd ssh-mcp-server
+go build -o sshmcp ./cmd/server
 go test ./...
 go vet ./...
-go test -race ./...
 ```
 
-Local SSH and serial integration tests are explicitly opt-in. Default tests do not connect to devices or read real credentials.
-
-When a maintainer pushes a version tag, GitHub Actions builds Linux (amd64, arm64), macOS (amd64, arm64), and Windows (amd64, arm64) archives and creates the matching GitHub Release:
-
-```bash
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push origin vX.Y.Z
-```
-
-Release builds inject the tag into the MCP server version. The GitHub Release page is the download and release-notes entry point for each version.
-
-## License
-
-See [LICENSE](LICENSE).
+Run `go test -race ./...` on a supported host. SSH and serial integration tests require explicit opt-in. [Reproduce the tests](QA.md) · [GitHub Actions](https://github.com/Cigarliu/ssh-mcp-server/actions/workflows/go.yml) · [MIT license](LICENSE)
