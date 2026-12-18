@@ -15,7 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func (s *Server) handleConnectionOpen(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleConnectionOpen(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	transportName, _ := args["transport"].(string)
 	switch transportName {
 	case "ssh":
@@ -26,13 +26,21 @@ func (s *Server) handleConnectionOpen(_ context.Context, _ *mcp.CallToolRequest,
 		if err != nil {
 			return terminalError(err)
 		}
-		return terminalJSON(map[string]any{
-			"connection_id": s.connectionIDForSession(session),
-			"transport":     "ssh",
-			"capabilities":  s.sshCapabilities(),
-		})
+		caps := session.Capabilities()
+		result := map[string]any{"connection_id": s.connectionIDForSession(session), "transport": "ssh", "capabilities": caps, "sudo_mode": session.SudoMode()}
+		if boolArgDefault(args, "probe", true) {
+			result["environment"] = session.Environment(ctx, boolArgDefault(args, "refresh", false))
+		}
+		if port := intArg(args, "forward_port", 0); port != 0 {
+			local, err := session.Forward(port)
+			if err != nil {
+				return terminalError(err)
+			}
+			result["local_port"] = local
+		}
+		return terminalJSON(result)
 	case "serial":
-		if hasAnyArg(args, "connection_id", "description", "host", "port", "username", "password", "private_key", "passphrase", "sudo_password") {
+		if hasAnyArg(args, "connection_id", "description", "host", "port", "username", "password", "private_key", "passphrase", "sudo_password", "forward_port", "probe", "refresh") {
 			return terminalError(fmt.Errorf("serial connections cannot include SSH fields"))
 		}
 		device := stringArg(args, "device")
@@ -62,10 +70,29 @@ func (s *Server) handleConnectionOpen(_ context.Context, _ *mcp.CallToolRequest,
 func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error) {
 	var host, username, password, privateKey string
 	var profileToSave *sshmcp.HostConfig
-	port := 22
+	port := s.sessionManager.DefaultPort()
 	connectionID := stringArg(args, "connection_id")
+	var jump *sshmcp.Session
+	if via := s.sessionManager.JumpHost(connectionID); via != "" {
+		if via == connectionID || s.sessionManager.JumpHost(via) != "" || hasAnyArg(args, "host", "username") {
+			return nil, fmt.Errorf("jump hosts require two distinct saved profiles and a single hop")
+		}
+		var err error
+		jump, err = s.openSSHConnection(map[string]any{"connection_id": via})
+		if err != nil {
+			return nil, err
+		}
+	}
+	unlock, err := s.terminals.LockConnection(context.Background(), "open:"+connectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if connectionID != "" && !hasAnyArg(args, "host", "port", "username", "password", "private_key") {
 		if existing, err := s.sessionManager.GetSessionByIDOrAlias(connectionID); err == nil {
+			if hasAnyArg(args, "sudo_password", "passphrase") {
+				return nil, fmt.Errorf("connection already open, credentials cannot be changed in place")
+			}
 			return existing, nil
 		}
 		saved, err := s.hostManager.GetHost(connectionID)
@@ -76,7 +103,7 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 		username = saved.Username
 		port = saved.Port
 		if port == 0 {
-			port = 22
+			port = s.sessionManager.DefaultPort()
 		}
 		password = saved.Password
 		privateKey = saved.PrivateKeyPath
@@ -107,9 +134,6 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 			if err := sshmcp.ValidateConnectionID(connectionID); err != nil {
 				return nil, err
 			}
-			if s.hostManager.HostExists(connectionID) {
-				return nil, fmt.Errorf("connection_id %q is already registered; reopen it without direct SSH fields", connectionID)
-			}
 			description := stringArg(args, "description")
 			if description == "" {
 				return nil, fmt.Errorf("first direct SSH connection requires a description")
@@ -124,6 +148,12 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 		return nil, fmt.Errorf("port must be between 1 and 65535")
 	}
 	auth := &sshmcp.AuthConfig{SudoPassword: stringArg(args, "sudo_password")}
+	if jump != nil {
+		auth.Jump = jump.SSHClient
+	}
+	if strings.ContainsAny(auth.SudoPassword, "\r\n") {
+		return nil, fmt.Errorf("invalid sudo credential")
+	}
 	if privateKey != "" {
 		auth.Type = sshmcp.AuthTypePrivateKey
 		auth.PrivateKey = privateKey
@@ -135,17 +165,17 @@ func (s *Server) openSSHConnection(args map[string]any) (*sshmcp.Session, error)
 			return nil, fmt.Errorf("password or private_key is required for an SSH connection")
 		}
 	}
-	session, err := s.sessionManager.CreateSession(host, port, username, auth, connectionID)
+	if profileToSave == nil {
+		return s.sessionManager.CreateSession(host, port, username, auth, connectionID)
+	}
+	reservation, err := s.stateStore.ReserveProfile(connectionID)
 	if err != nil {
 		return nil, err
 	}
-	if profileToSave != nil {
-		if err := s.hostManager.SaveHost(connectionID, *profileToSave); err != nil {
-			_ = s.sessionManager.RemoveSession(session.ID)
-			return nil, err
-		}
-	}
-	return session, nil
+	defer reservation.Close()
+	return s.sessionManager.CreateSessionWithCommit(host, port, username, auth, connectionID, func() error {
+		return s.hostManager.SaveHost(connectionID, *profileToSave)
+	})
 }
 
 func (s *Server) connectionIDForSession(session *sshmcp.Session) string {
@@ -178,32 +208,40 @@ func (s *Server) sshCapabilities() []string {
 	return []string{"exec", "terminal", "tui", "files"}
 }
 
-func (s *Server) recordSessionHistory(session *sshmcp.Session, kind, input, output, status string, exitCode *int) {
-	if s.stateStore == nil || session == nil {
-		return
+const historyWarning = "HISTORY_NOT_SAVED: the operation was attempted but its history could not be saved. Do not repeat the operation just to restore history."
+
+func (s *Server) recordSessionHistory(session *sshmcp.Session, kind, input, output, status string, exitCode *int) string {
+	if s.stateStore == nil {
+		return ""
 	}
-	connectionID := s.connectionIDForSession(session)
-	if connectionID == session.ID {
-		return
+	if session == nil {
+		return historyWarning
 	}
-	description := s.connectionDescription(connectionID)
-	if description == "" {
-		return
+	id := s.connectionIDForSession(session)
+	profile, err := s.stateStore.GetProfile(id)
+	if err == nil {
+		err = s.stateStore.RecordHistory(state.HistoryEntry{ConnectionID: id, DescriptionSnapshot: profile.Description, Kind: kind, Input: input, Output: output, State: status, ExitCode: exitCode})
 	}
-	if err := s.stateStore.RecordHistory(state.HistoryEntry{
-		ConnectionID: connectionID, DescriptionSnapshot: description, Kind: kind,
-		Input: input, Output: output, State: status, ExitCode: exitCode,
-	}); err != nil && s.logger != nil {
-		s.logger.Warn().Err(err).Str("connection_id", connectionID).Msg("Record persistent execution history")
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn().Err(err).Str("connection_id", id).Msg("Record persistent execution history")
+		}
+		return historyWarning
 	}
+	return ""
 }
 
-func (s *Server) handleConnectionClose(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleConnectionClose(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	connectionID := stringArg(args, "connection_id")
 	if connectionID == "" {
 		return terminalError(fmt.Errorf("connection_id is required"))
 	}
 	if strings.HasPrefix(connectionID, "serial-") {
+		unlock, err := s.terminals.LockConnection(ctx, connectionID)
+		if err != nil {
+			return terminalError(err)
+		}
+		defer unlock()
 		s.terminals.RemoveByConnection(connectionID)
 		if err := s.serialManager.Close(connectionID); err != nil {
 			return terminalError(err)
@@ -213,6 +251,11 @@ func (s *Server) handleConnectionClose(_ context.Context, _ *mcp.CallToolRequest
 		if err != nil {
 			return terminalError(err)
 		}
+		unlock, err := s.terminals.LockConnection(ctx, session.ID)
+		if err != nil {
+			return terminalError(err)
+		}
+		defer unlock()
 		s.terminals.RemoveByConnection(session.ID)
 		if err := s.sessionManager.RemoveSession(session.ID); err != nil {
 			return terminalError(err)
@@ -222,7 +265,7 @@ func (s *Server) handleConnectionClose(_ context.Context, _ *mcp.CallToolRequest
 	return terminalJSON(map[string]any{"connection_id": connectionID, "closed": true})
 }
 
-func (s *Server) handleConnectionList(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleConnectionList(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	connections := make([]map[string]any, 0)
 	for _, session := range s.sessionManager.ListSessions() {
 		connectionID := s.connectionIDForSession(session)
@@ -231,7 +274,7 @@ func (s *Server) handleConnectionList(_ context.Context, _ *mcp.CallToolRequest,
 			"transport":     "ssh",
 			"description":   s.connectionDescription(connectionID),
 			"active":        true,
-			"capabilities":  s.sshCapabilities(),
+			"capabilities":  session.KnownCapabilities(), "sudo_mode": session.SudoMode(),
 		})
 	}
 	for _, connection := range s.serialManager.List() {
@@ -257,9 +300,15 @@ func (s *Server) handleConnectionList(_ context.Context, _ *mcp.CallToolRequest,
 		return terminalError(fmt.Errorf("list persistent connections: %w", err))
 	}
 	for name, host := range hosts {
-		savedHosts = append(savedHosts, map[string]any{
-			"connection_id": name, "description": host.Description, "transport": "ssh",
-		})
+		entry := map[string]any{"connection_id": name, "description": host.Description, "transport": "ssh"}
+		if boolArgDefault(args, "include_shared", false) {
+			active, err := s.sessionManager.SharedActivity(name)
+			if err != nil {
+				return terminalError(err)
+			}
+			entry["active_on_machine"] = active
+		}
+		savedHosts = append(savedHosts, entry)
 	}
 	sort.Slice(savedHosts, func(i, j int) bool {
 		return savedHosts[i]["connection_id"].(string) < savedHosts[j]["connection_id"].(string)
@@ -267,6 +316,26 @@ func (s *Server) handleConnectionList(_ context.Context, _ *mcp.CallToolRequest,
 	ports, err := serialmcp.ListPorts()
 	if ports == nil {
 		ports = []string{}
+	}
+	if boolArgDefault(args, "compact", false) {
+		active := map[string]map[string]any{}
+		for _, v := range connections {
+			active[v["connection_id"].(string)] = v
+		}
+		for _, v := range savedHosts {
+			id := v["connection_id"].(string)
+			current, exists := active[id]
+			v["active"] = exists
+			if exists {
+				v["sudo_mode"] = current["sudo_mode"]
+				delete(active, id)
+			}
+		}
+		connections = savedHosts
+		for _, v := range active {
+			connections = append(connections, v)
+		}
+		savedHosts = make([]map[string]any, 0)
 	}
 	payload := map[string]any{"connections": connections, "saved_ssh_hosts": savedHosts, "serial_ports": ports}
 	if err != nil {
@@ -284,14 +353,24 @@ func (s *Server) handleConnectionHistory(_ context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return terminalError(err)
 	}
-	entries, err := s.stateStore.ListHistory(connectionID, intArg(args, "limit", 50))
+	entries, err := s.stateStore.HistoryPage(connectionID, intArg(args, "limit", 10), int64(intArg(args, "before_id", 0)), stringArg(args, "instance_id"))
 	if err != nil {
 		return terminalError(err)
 	}
 	history := make([]map[string]any, 0, len(entries))
+	budget := 24000
 	for _, entry := range entries {
+		if boolArgDefault(args, "summary", false) {
+			entry.Output = ""
+			entry.Input, _ = truncateText(entry.Input, 200)
+		}
+		if budget <= 0 {
+			break
+		}
+		entry.Output, _ = truncateText(entry.Output, budget)
+		budget -= len(entry.Input) + len(entry.Output)
 		item := map[string]any{
-			"id": entry.ID, "kind": entry.Kind, "input": entry.Input, "output": entry.Output,
+			"id": entry.ID, "instance_id": entry.InstanceID, "kind": entry.Kind, "input": entry.Input, "output": entry.Output,
 			"state": entry.State, "created_at": entry.CreatedAt.Format(time.RFC3339),
 		}
 		if entry.ExitCode != nil {
@@ -299,14 +378,17 @@ func (s *Server) handleConnectionHistory(_ context.Context, _ *mcp.CallToolReque
 		}
 		history = append(history, item)
 	}
-	return terminalJSON(map[string]any{
-		"connection_id": connectionID,
-		"description":   host.Description,
-		"history":       history,
-	})
+	result := obj{"connection_id": connectionID, "description": host.Description, "history": history}
+	if len(history) > 0 {
+		result["next_before_id"] = history[len(history)-1]["id"]
+	}
+	return terminalJSON(result)
 }
 
-func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleTerminalOpen(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+	if failure := checkRemotePath(args, "working_dir", true); failure != nil {
+		return failure, nil, nil
+	}
 	connectionID := stringArg(args, "connection_id")
 	profile := stringArgDefault(args, "profile", "shell")
 	if profile != "shell" && profile != "tui" {
@@ -319,11 +401,16 @@ func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, a
 		if workingDir := stringArg(args, "working_dir"); workingDir != "" {
 			return terminalError(fmt.Errorf("working_dir is supported only for SSH terminals"))
 		}
+		unlock, err := s.terminals.LockConnection(ctx, connectionID)
+		if err != nil {
+			return terminalError(err)
+		}
+		defer unlock()
 		if existing := s.terminals.FindByConnection(connectionID); existing != nil {
 			if existing.Profile != profile {
 				return terminalError(fmt.Errorf("terminal %q is already open with profile %q; close it before reopening with %q", existing.ID, existing.Profile, profile))
 			}
-			return terminalOpenResult(existing)
+			return terminalOpenResult(existing, connectionID)
 		}
 		connection, err := s.serialManager.Get(connectionID)
 		if err != nil {
@@ -332,13 +419,18 @@ func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, a
 		entry := s.terminals.Register(connectionID, "serial", "shell", connection.Terminal(), func() error {
 			return s.serialManager.Close(connectionID)
 		}, nil)
-		return terminalOpenResult(entry)
+		return terminalOpenResult(entry, connectionID)
 	}
 
-	session, err := s.sessionManager.GetSessionByIDOrAlias(connectionID)
+	session, err := s.resolve(connectionID)
 	if err != nil {
 		return terminalError(err)
 	}
+	unlock, err := s.terminals.LockConnection(ctx, session.ID)
+	if err != nil {
+		return terminalError(err)
+	}
+	defer unlock()
 	connectionID = session.ID
 	if existing := s.terminals.FindByConnection(connectionID); existing != nil {
 		if existing.Profile != profile {
@@ -347,7 +439,7 @@ func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, a
 		if stringArg(args, "working_dir") != "" {
 			return terminalError(fmt.Errorf("working_dir can only be set when opening a new terminal; use terminal_interact to change an existing shell directory"))
 		}
-		return terminalOpenResult(existing)
+		return terminalOpenResult(existing, s.connectionIDForSession(session))
 	}
 	rows, err := terminalDimension("rows", numberArg(args, "rows"), 40, maxTerminalRows)
 	if err != nil {
@@ -384,7 +476,7 @@ func (s *Server) handleTerminalOpen(_ context.Context, _ *mcp.CallToolRequest, a
 	entry := s.terminals.Register(session.ID, "ssh", profile, shell.Terminal, shell.Close, func(width, height int) error {
 		return shell.Resize(uint16(height), uint16(width))
 	})
-	return terminalOpenResult(entry)
+	return terminalOpenResult(entry, s.connectionIDForSession(session))
 }
 
 func (s *Server) handleTerminalInteract(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
@@ -433,9 +525,13 @@ func (s *Server) handleTerminalInteract(ctx context.Context, _ *mcp.CallToolRequ
 	if err != nil {
 		return terminalError(err)
 	}
-	if len(input) > 0 && entry.Transport == "ssh" {
-		if session, err := s.sessionManager.GetSession(entry.ConnectionID); err == nil {
-			s.recordSessionHistory(session, "terminal", string(input), result.Data, result.State, nil)
+	if len(input) > 0 && entry.Transport == "ssh" && !boolArgDefault(args, "sensitive", false) && !secretSyntax.Match(input) && !secretSyntax.MatchString(result.Data) {
+		session, _ := s.sessionManager.GetSession(entry.ConnectionID)
+		if warning := s.recordSessionHistory(session, "terminal", string(input), result.Data, result.State, nil); warning != "" {
+			return terminalJSON(struct {
+				terminal.Result
+				HistoryWarning string `json:"history_warning"`
+			}{result, warning})
 		}
 	}
 	return terminalJSON(result)
@@ -467,19 +563,28 @@ func (s *Server) handleTerminalView(_ context.Context, _ *mcp.CallToolRequest, a
 	})
 }
 
-func (s *Server) handleTerminalClose(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleTerminalClose(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	id := stringArg(args, "terminal_id")
+	entry, err := s.terminals.Get(id)
+	if err != nil {
+		return terminalError(err)
+	}
+	unlock, err := s.terminals.LockConnection(ctx, entry.ConnectionID)
+	if err != nil {
+		return terminalError(err)
+	}
+	defer unlock()
 	if err := s.terminals.Close(id); err != nil {
 		return terminalError(err)
 	}
 	return terminalJSON(map[string]any{"terminal_id": id, "closed": true})
 }
 
-func terminalOpenResult(entry *terminal.Entry) (*mcp.CallToolResult, any, error) {
+func terminalOpenResult(entry *terminal.Entry, publicID string) (*mcp.CallToolResult, any, error) {
 	status := entry.Session.Status()
 	return terminalJSON(map[string]any{
 		"terminal_id":   entry.ID,
-		"connection_id": entry.ConnectionID,
+		"connection_id": publicID,
 		"transport":     entry.Transport,
 		"profile":       entry.Profile,
 		"screen":        entry.Profile == "tui" && entry.Session.Screen() != nil,

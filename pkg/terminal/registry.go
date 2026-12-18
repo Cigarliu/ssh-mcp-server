@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -18,12 +19,33 @@ type Entry struct {
 }
 
 type Registry struct {
-	mu      sync.RWMutex
-	entries map[string]*Entry
+	mu          sync.RWMutex
+	entries     map[string]*Entry
+	transitions sync.Map // connection ID -> completion channel
 }
 
 func NewRegistry() *Registry {
 	return &Registry{entries: make(map[string]*Entry)}
+}
+
+// LockConnection serializes find/create/register and close for one live
+// connection. Other connections can still open terminals during a slow PTY request.
+func (r *Registry) LockConnection(ctx context.Context, id string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		prior, busy := r.transitions.LoadOrStore(id, done)
+		if !busy {
+			return func() { r.transitions.Delete(id); close(done) }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-prior.(chan struct{}):
+		}
+	}
 }
 
 func (r *Registry) Register(connectionID, transport, profile string, session *Session, closeFn func() error, resizeFn func(int, int) error) *Entry {

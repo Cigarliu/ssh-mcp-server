@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,21 +23,25 @@ func TestLocalSSHTerminalToolPath(t *testing.T) {
 	host := os.Getenv("SSHMCP_LOCAL_SSH_HOST")
 	username := os.Getenv("SSHMCP_LOCAL_SSH_USER")
 	password := os.Getenv("SSHMCP_LOCAL_SSH_PASSWORD")
-	if host == "" || username == "" || password == "" {
-		t.Fatal("SSHMCP_LOCAL_SSH_HOST, SSHMCP_LOCAL_SSH_USER, and SSHMCP_LOCAL_SSH_PASSWORD are required")
+	port, _ := strconv.Atoi(os.Getenv("SSHMCP_LOCAL_SSH_PORT"))
+	if port == 0 {
+		port = 22
+	}
+	key := os.Getenv("SSHMCP_LOCAL_SSH_KEY")
+	if host == "" || username == "" || (password == "" && key == "") {
+		t.Fatal("SSHMCP_LOCAL_SSH_HOST, SSHMCP_LOCAL_SSH_USER, and SSHMCP_LOCAL_SSH_PASSWORD or SSHMCP_LOCAL_SSH_KEY are required")
 	}
 
 	server, manager := setupTestServer(t)
 	t.Cleanup(manager.Close)
 	server.hostManager = sshmcp.NewHostManager(map[string]sshmcp.HostConfig{
-		"local": {Host: host, Port: 22, Username: username, Password: password},
+		"local": {Host: host, Port: port, Username: username, Password: password, PrivateKeyPath: key},
 	}, "", server.logger)
-	const alias = "local-terminal-path"
+	const alias = "local"
 
 	_, opened, err := server.handleConnectionOpen(context.Background(), nil, map[string]any{
-		"transport": "ssh",
-		"hostname":  "local",
-		"alias":     alias,
+		"transport":     "ssh",
+		"connection_id": alias,
 	})
 	require.NoError(t, err)
 	connection, ok := opened.(map[string]any)
@@ -54,16 +60,36 @@ func TestLocalSSHTerminalToolPath(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, stdout, "__SSHMCP_EXEC_OK__")
 
-	_, openedTerminal, err := server.handleTerminalOpen(context.Background(), nil, map[string]any{
-		"connection_id": alias,
-		"profile":       "shell",
-	})
-	require.NoError(t, err)
-	terminalInfo, ok := openedTerminal.(map[string]any)
-	require.True(t, ok, "terminal_open must return structured data")
-	require.Equal(t, false, terminalInfo["screen"], "shell profile must not advertise a screen projection")
-	terminalID, ok := terminalInfo["terminal_id"].(string)
-	require.True(t, ok)
+	// IDE requests can arrive in parallel on one stdio connection.
+	const clients = 8
+	var wg sync.WaitGroup
+	ids := make(chan string, clients)
+	for i := 0; i < clients; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			response, value, err := server.handleTerminalOpen(t.Context(), nil, map[string]any{"connection_id": alias, "profile": "shell"})
+			if err != nil || response.IsError {
+				t.Errorf("terminal_open: %v %v", response, err)
+				return
+			}
+			info, ok := value.(map[string]any)
+			if !ok || info["connection_id"] != alias || info["screen"] != false {
+				t.Errorf("unexpected shell metadata %v", value)
+				return
+			}
+			id, _ := info["terminal_id"].(string)
+			ids <- id
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	require.Len(t, ids, clients)
+	terminalID := <-ids
+	require.NotEmpty(t, terminalID)
+	for id := range ids {
+		require.Equal(t, terminalID, id)
+	}
 
 	_, interacted, err := server.handleTerminalInteract(context.Background(), nil, map[string]any{
 		"terminal_id": terminalID,
@@ -85,12 +111,14 @@ func TestLocalSSHTerminalToolPath(t *testing.T) {
 	require.Nil(t, viewed)
 	require.True(t, viewResult.IsError, "terminal_view must reject a shell-profile terminal")
 
+	entry, err := server.terminals.Get(terminalID)
+	require.NoError(t, err)
 	_, closed, err := server.handleConnectionClose(context.Background(), nil, map[string]any{"connection_id": alias})
 	require.NoError(t, err)
 	closeResult, ok := closed.(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, connectionID, closeResult["connection_id"])
-	require.Nil(t, server.terminals.FindByConnection(connectionID), "closing an alias must remove its terminal")
+	require.Nil(t, server.terminals.FindByConnection(entry.ConnectionID), "closing an alias must remove its terminal")
 }
 
 func TestLocalSSHTUIProjectionToolPath(t *testing.T) {
@@ -100,8 +128,13 @@ func TestLocalSSHTUIProjectionToolPath(t *testing.T) {
 	host := os.Getenv("SSHMCP_LOCAL_SSH_HOST")
 	username := os.Getenv("SSHMCP_LOCAL_SSH_USER")
 	password := os.Getenv("SSHMCP_LOCAL_SSH_PASSWORD")
-	if host == "" || username == "" || password == "" {
-		t.Fatal("SSHMCP_LOCAL_SSH_HOST, SSHMCP_LOCAL_SSH_USER, and SSHMCP_LOCAL_SSH_PASSWORD are required")
+	port, _ := strconv.Atoi(os.Getenv("SSHMCP_LOCAL_SSH_PORT"))
+	if port == 0 {
+		port = 22
+	}
+	key := os.Getenv("SSHMCP_LOCAL_SSH_KEY")
+	if host == "" || username == "" || (password == "" && key == "") {
+		t.Fatal("SSHMCP_LOCAL_SSH_HOST, SSHMCP_LOCAL_SSH_USER, and SSHMCP_LOCAL_SSH_PASSWORD or SSHMCP_LOCAL_SSH_KEY are required")
 	}
 
 	logger := setupTestLogger()
@@ -110,14 +143,14 @@ func TestLocalSSHTUIProjectionToolPath(t *testing.T) {
 	})
 	t.Cleanup(manager.Close)
 	hosts := sshmcp.NewHostManager(map[string]sshmcp.HostConfig{
-		"local": {Host: host, Port: 22, Username: username, Password: password},
+		"local": {Host: host, Port: port, Username: username, Password: password, PrivateKeyPath: key},
 	}, "", logger)
 	server, err := NewServer(manager, hosts, logger)
 	require.NoError(t, err)
 
-	alias := "local-tui"
+	alias := "local"
 	_, opened, err := server.handleConnectionOpen(context.Background(), nil, map[string]any{
-		"transport": "ssh", "hostname": "local", "alias": alias,
+		"transport": "ssh", "connection_id": alias,
 	})
 	require.NoError(t, err)
 	connection, ok := opened.(map[string]any)
@@ -131,6 +164,7 @@ func TestLocalSSHTUIProjectionToolPath(t *testing.T) {
 	require.NoError(t, err)
 	terminalInfo, ok := openedTerminal.(map[string]any)
 	require.True(t, ok, "terminal_open must return structured data")
+	require.Equal(t, alias, terminalInfo["connection_id"])
 	require.Equal(t, true, terminalInfo["screen"], "tui profile must advertise a screen projection")
 	terminalID, ok := terminalInfo["terminal_id"].(string)
 	require.True(t, ok)

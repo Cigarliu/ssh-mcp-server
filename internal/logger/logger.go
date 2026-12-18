@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/cigar/sshmcp/internal/fileio"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -41,11 +43,11 @@ func NewLogger(config Config) (*zerolog.Logger, error) {
 		if err := os.MkdirAll(filepath.Dir(config.Output), 0755); err != nil {
 			return nil, err
 		}
-		file, err := os.OpenFile(config.Output, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		file, err := os.OpenFile(config.Output, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
 			return nil, err
 		}
-		output = file
+		output = lockedLog{file}
 	}
 
 	// 设置格式
@@ -53,7 +55,7 @@ func NewLogger(config Config) (*zerolog.Logger, error) {
 		output = zerolog.ConsoleWriter{Out: output}
 	}
 
-	logger := zerolog.New(output).With().Timestamp().Logger()
+	logger := zerolog.New(output).With().Timestamp().Int("pid", os.Getpid()).Logger()
 
 	return &logger, nil
 }
@@ -76,4 +78,16 @@ func mcpSafeOutput(output string) string {
 // NewDefaultLogger creates a logger with default configuration
 func NewDefaultLogger() *zerolog.Logger {
 	return &log.Logger
+}
+
+// Serialize complete log records across independently launched IDE processes.
+type lockedLog struct{ file *os.File }
+
+func (l lockedLog) Write(b []byte) (int, error) {
+	lock, err := fileio.Lock(l.file.Name()+".lock", 2*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Close()
+	return l.file.Write(b)
 }

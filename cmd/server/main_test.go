@@ -19,7 +19,7 @@ func TestStdioInitializeHasNoLogLines(t *testing.T) {
 		return
 	}
 
-	assertStdioTools(t, []string{"connection_open", "connection_close", "connection_list", "connection_history", "ssh_exec", "sftp_transfer", "sftp_manage", "terminal_open", "terminal_interact", "terminal_view", "terminal_close"})
+	assertStdioTools(t, []string{"connection_open", "connection_close", "connection_list", "connection_history", "ssh_exec", "sftp_transfer", "sftp_manage", "terminal_open", "terminal_interact", "terminal_view", "terminal_close", "remote_read", "remote_edit", "task_manage"})
 }
 
 func assertStdioTools(t *testing.T, expectedTools []string) {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cigar/sshmcp/internal/fileio"
 	"github.com/cigar/sshmcp/internal/logger"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
@@ -69,9 +70,13 @@ type Config struct {
 
 // SSHConfig represents the SSH configuration
 type SSHConfig struct {
-	DefaultPort       int           `mapstructure:"default_port"`
-	Timeout           time.Duration `mapstructure:"timeout"`
-	KeepAliveInterval time.Duration `mapstructure:"keepalive_interval"`
+	SudoPasswordEnv   map[string]string `mapstructure:"sudo_password_env"`
+	KnownHosts        string            `mapstructure:"known_hosts"`
+	Pins              map[string]string `mapstructure:"-"`
+	JumpHosts         map[string]string `mapstructure:"jump_hosts"`
+	DefaultPort       int               `mapstructure:"default_port"`
+	Timeout           time.Duration     `mapstructure:"timeout"`
+	KeepAliveInterval time.Duration     `mapstructure:"keepalive_interval"`
 }
 
 // SessionConfig represents the session configuration
@@ -92,7 +97,11 @@ type SFTPConfig struct {
 
 // StateConfig controls the local SQLite state shared by MCP instances.
 type StateConfig struct {
-	DatabasePath string `mapstructure:"database_path"`
+	HistoryLimit   int    `mapstructure:"history_limit"`
+	HistoryDays    int    `mapstructure:"history_days"`
+	HistoryBytes   int64  `mapstructure:"history_bytes"`
+	DisableHistory bool   `mapstructure:"disable_history"`
+	DatabasePath   string `mapstructure:"database_path"`
 }
 
 // HostConfig represents a predefined SSH host configuration
@@ -166,6 +175,8 @@ func LoadConfigWithPath(configPath string) (*Config, string, error) {
 	if err := v.Unmarshal(&config); err != nil {
 		return nil, "", fmt.Errorf("unmarshal config: %w", err)
 	}
+	// Viper flattens dotted map keys when unmarshalling. Read endpoint keys intact.
+	config.SSH.Pins = v.GetStringMapString("ssh.pins")
 	if config.State.DatabasePath == "" {
 		homeDir, err := os.UserHomeDir()
 		if err != nil {
@@ -203,11 +214,11 @@ func generateDefaultConfig(configPath string) (string, error) {
 		return "", fmt.Errorf("stat config file: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(configFile), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(configFile), 0700); err != nil {
 		return "", fmt.Errorf("create config directory: %w", err)
 	}
 
-	if err := os.WriteFile(configFile, []byte(defaultConfig), 0644); err != nil {
+	if err := fileio.WriteConfig(configFile, []byte(defaultConfig), false); err != nil && !os.IsExist(err) {
 		return "", fmt.Errorf("write config file: %w", err)
 	}
 
@@ -231,6 +242,7 @@ func isConfigNotFound(err error) bool {
 
 // setDefaults sets the default configuration values.
 func setDefaults(v *viper.Viper) {
+	v.SetDefault("ssh.known_hosts", "")
 	v.SetDefault("ssh.default_port", 22)
 	v.SetDefault("ssh.timeout", "30s")
 	v.SetDefault("ssh.keepalive_interval", "30s")

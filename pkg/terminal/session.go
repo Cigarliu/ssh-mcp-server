@@ -169,6 +169,12 @@ func (s *Session) Interact(ctx context.Context, request InteractRequest) (Result
 		return Result{}, fmt.Errorf("terminal session is closed")
 	}
 
+	if request.Wait.Kind == WaitUntil && request.Wait.Until == "" {
+		return Result{}, fmt.Errorf("until is required when wait is until")
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	start := s.ring.endOffset()
 	if request.FromOffset != nil {
 		start = *request.FromOffset
@@ -208,9 +214,6 @@ func (s *Session) collect(ctx context.Context, from uint64, wait Wait, maxBytes 
 	started := time.Now()
 	if wait.Kind == "" {
 		wait.Kind = WaitNone
-	}
-	if wait.Kind == WaitUntil && wait.Until == "" {
-		return Result{}, fmt.Errorf("until is required when wait is until")
 	}
 	if wait.Kind == WaitQuiet {
 		if wait.Quiet <= 0 {
@@ -256,24 +259,35 @@ func (s *Session) collect(ctx context.Context, from uint64, wait Wait, maxBytes 
 			return result, nil
 		}
 		if s.hasReadError() || s.isClosed() {
+			if s.ring.endOffset() != slice.end {
+				continue
+			}
 			result.State = "closed"
 			result.StopReason = "connection_closed"
 			return result, nil
 		}
 
-		waitFor := s.ring.changed()
+		// Subscribe under the snapshot lock so a response between snapshot
+		// and select cannot be lost.
 		var quiet <-chan time.Time
 		if wait.Kind == WaitQuiet && sawData {
 			quiet = time.After(time.Until(lastChange.Add(wait.Quiet)))
 		}
 		select {
 		case <-ctx.Done():
-			result = makeResult(s.ring.snapshot(from, maxBytes), started)
+			final := s.ring.snapshot(from, maxBytes)
+			result = makeResult(final, started)
+			if wait.Kind == WaitUntil && bytes.Contains(final.data, []byte(wait.Until)) {
+				result.State = "matched"
+				result.StopReason = "until_matched"
+				result.Matched = true
+				return result, nil
+			}
 			result.State = "timeout"
 			result.StopReason = "timeout"
 			return result, nil
 		case <-quiet:
-		case <-waitFor:
+		case <-slice.changed:
 		case <-s.done:
 		}
 	}
@@ -335,6 +349,7 @@ type byteRing struct {
 }
 
 type ringSlice struct {
+	changed   <-chan struct{}
 	data      []byte
 	from      uint64
 	next      uint64
@@ -350,13 +365,13 @@ func newByteRing(capacity int) *byteRing {
 
 func (r *byteRing) append(data []byte) {
 	r.mu.Lock()
+	end := r.end + uint64(len(data))
 	if len(data) >= cap(r.data) {
 		if len(data) > cap(r.data) {
 			data = data[len(data)-cap(r.data):]
 		}
-		r.start = r.end + uint64(len(data)) - uint64(cap(r.data))
+		r.start = end - uint64(cap(r.data))
 		r.data = append(r.data[:0], data...)
-		r.end += uint64(len(data))
 	} else {
 		overflow := len(r.data) + len(data) - cap(r.data)
 		if overflow > 0 {
@@ -364,8 +379,8 @@ func (r *byteRing) append(data []byte) {
 			r.start += uint64(overflow)
 		}
 		r.data = append(r.data, data...)
-		r.end += uint64(len(data))
 	}
+	r.end = end
 	r.notifyLocked()
 	r.mu.Unlock()
 }
@@ -389,7 +404,8 @@ func (r *byteRing) snapshot(from uint64, max int) ringSlice {
 	startIndex := int(from - r.start)
 	data := append([]byte(nil), r.data[startIndex:startIndex+take]...)
 	return ringSlice{
-		data: data, from: from, next: from + uint64(take), start: r.start, end: r.end,
+		changed: r.changedCh,
+		data:    data, from: from, next: from + uint64(take), start: r.start, end: r.end,
 		lost: lost, truncated: take < available,
 	}
 }
@@ -406,12 +422,6 @@ func (r *byteRing) endOffset() uint64 {
 	return r.end
 }
 
-func (r *byteRing) changed() <-chan struct{} {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.changedCh
-}
-
 func (r *byteRing) signal() {
 	r.mu.Lock()
 	r.notifyLocked()
@@ -421,4 +431,11 @@ func (r *byteRing) signal() {
 func (r *byteRing) notifyLocked() {
 	close(r.changedCh)
 	r.changedCh = make(chan struct{})
+}
+
+// ReadFromOffset supports legacy nonblocking reads without a second,
+// unbounded line accumulator alongside the terminal byte ring.
+func (s *Session) ReadFromOffset(offset uint64) ([]byte, uint64) {
+	v := s.ring.snapshot(offset, DefaultBufferSize)
+	return v.data, v.next
 }

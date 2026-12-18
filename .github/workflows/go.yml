@@ -9,7 +9,14 @@ on:
 jobs:
 
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
     - uses: actions/checkout@v4
 
@@ -19,6 +26,7 @@ jobs:
         go-version-file: go.mod
 
     - name: Verify module files
+      shell: bash
       run: |
         go mod tidy
         git diff --exit-code -- go.mod go.sum
@@ -29,5 +37,53 @@ jobs:
     - name: Vet
       run: go vet ./...
 
-    - name: Test
-      run: go test -race ./...
+    - name: Test with the race detector
+      if: runner.os != 'Windows'
+      run: go test -race -count=1 ./...
+
+    - name: Native Windows tests
+      if: runner.os == 'Windows'
+      run: go test -count=1 ./...
+
+    - name: Repeat Windows publication and path tests
+      if: runner.os == 'Windows'
+      run: go test -count=5 -run 'TestConcurrentPublish|TestRemotePathsOnWire|TestV2' ./pkg/sshmcp
+
+    - name: Multi-process and recursive I/O stress
+      if: runner.os == 'Linux'
+      env:
+        SSHMCP_STRESS: '1'
+      run: go test -count=1 -timeout=6m -run 'TestSimultaneousFirstStart|TestMultiProcessState|TestDirectoryRoundTrip' ./cmd/server ./internal/state ./pkg/sshmcp
+
+    - name: Loopback SSH, SFTP, real non-interactive sudo identity check
+      if: runner.os == 'Linux'
+      env:
+        SSHMCP_TEST_REAL_SUDO: '1'
+      run: |
+        go build -race -o "$RUNNER_TEMP/sshmcp" ./cmd/server
+        bash scripts/qa_loopback.sh "$RUNNER_TEMP/sshmcp"
+
+  binaries:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-go@v6
+      with:
+        go-version-file: go.mod
+    - name: Build standalone programs
+      run: |
+        mkdir -p dist
+        for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
+          export GOOS=$(dirname "$target") GOARCH=$(basename "$target") CGO_ENABLED=0
+          exe=""
+          if [[ "$GOOS" == windows ]]; then exe=".exe"; fi
+          go build -trimpath -ldflags="-s -w -X github.com/cigar/sshmcp/internal/buildinfo.Version=2.0.0-rc.1" -o "dist/sshmcp-$GOOS-$GOARCH$exe" ./cmd/server
+        done
+        cd dist
+        sha256sum sshmcp-* > SHA256SUMS
+    - uses: actions/upload-artifact@v4
+      with:
+        name: sshmcp-v2-standalone
+        path: dist/*

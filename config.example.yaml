@@ -1,9 +1,15 @@
-# SSH MCP Server Configuration
-
+# Copy to ~/.sshmcp/config.yaml. Replace sample values only after verifying them.
 ssh:
   default_port: 22
   timeout: 30s
   keepalive_interval: 30s
+  # known_hosts: "~/.ssh/known_hosts"
+  # pins:
+  #   "lab.example.org:22": "SHA256:<independently verified fingerprint>"
+  # sudo_password_env:
+  #   lab: LAB_SUDO_PASSWORD  # variable name only, pre-provision the lab profile
+  # jump_hosts:
+  #   lab: gateway  # single hop between two saved SSH profiles
 
 session:
   max_sessions: 100
@@ -14,37 +20,28 @@ session:
 
 sftp:
   max_file_size: 1073741824
-  chunk_size: 4194304
+  chunk_size: 131072
   transfer_timeout: 5m
 
-# Serial devices are opened on demand with connection_open(transport="serial").
-# On Linux, run the server as an account permitted to open the device (commonly
-# the dialout group), or launch the service with the necessary device access.
-
-# Shared SQLite state for persistent connection IDs and execution history.
-# Leave blank for ~/.sshmcp/state.db.
 state:
   database_path: ""
+  disable_history: false
+  # Cleanup is per connection, on write. Zero disables the respective limit.
+  history_limit: 0
+  history_days: 0
+  history_bytes: 0
 
-# Compatibility import source. Each key becomes a persistent connection_id when
-# absent from SQLite. New connections should be registered via connection_open
-# with connection_id and description, then reopened by ID only.
-hosts:
-  prod:
-    host: "192.168.1.100"
-    port: 22
-    username: "root"
-    password: "your-password"
-    description: "Production server"
-
-  staging:
-    host: "staging.example.com"
-    port: 22
-    username: "deploy"
-    private_key_path: "~/.ssh/id_rsa"
-    description: "Staging environment"
+# Imported into shared SQLite. Conflicting profiles stop startup.
+hosts: {}
+# hosts:
+#   lab:
+#     host: "lab.example.org"
+#     port: 22
+#     username: "deploy"
+#     private_key_path: "~/.ssh/id_ed25519"
+#     description: "Test board"
 
 logging:
-  level: info  # debug, info, warn, error
-  format: console  # json, console
-  output: stderr  # stdout is reserved for MCP protocol messages
+  level: info
+  format: console
+  output: stderr

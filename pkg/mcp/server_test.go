@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cigar/sshmcp/pkg/sshmcp"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,32 +78,30 @@ func TestServer_Start(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, server)
 
-	// 在后台启动服务器
-	ctx, cancel := context.WithCancel(context.Background())
+	// Give every run its own transport. The SDK owns and closes the
+	// transport, so using os.Stdin here breaks subsequent -count runs.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-
-	errChan := make(chan error, 1)
-	go func() {
-		errChan <- server.Start(ctx)
-	}()
-
-	// 给服务器一点时间启动
-	select {
-	case err := <-errChan:
-		if err != nil && err != context.Canceled {
-			t.Fatalf("Server start failed: %v", err)
-		}
-	case <-time.After(100 * testMillisecond):
-		// 服务器正常启动
+	serverSide, clientSide := mcp.NewInMemoryTransports()
+	done := make(chan error, 1)
+	go func() { done <- server.GetMCPServer().Run(ctx, serverSide) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, clientSide, nil)
+	require.NoError(t, err)
+	listed, err := session.ListTools(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, listed.Tools, 14)
+	var names []string
+	for _, tool := range listed.Tools {
+		names = append(names, tool.Name)
 	}
-
-	// 取消 context
-	cancel()
-
-	// 等待服务器关闭
+	require.ElementsMatch(t, []string{"connection_open", "connection_close", "connection_list", "connection_history", "ssh_exec", "terminal_open", "terminal_interact", "terminal_view", "terminal_close", "sftp_manage", "sftp_transfer", "remote_read", "remote_edit", "task_manage"}, names)
+	require.NoError(t, session.Close())
 	select {
-	case <-time.After(1 * testSecond):
-		// 服务器已关闭
+	case err := <-done:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("MCP server did not stop")
 	}
 }
 
