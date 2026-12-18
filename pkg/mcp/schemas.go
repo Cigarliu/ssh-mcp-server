@@ -22,7 +22,6 @@ func connectionOpenSchema() map[string]any {
 		"password":      map[string]any{"type": "string", "description": "Password for a first direct SSH connection. Do not send with private_key, a saved connection ID, or serial fields."},
 		"private_key":   map[string]any{"type": "string", "description": "Private key path for a first direct SSH connection. Do not send with password, a saved connection ID, or serial fields."},
 		"passphrase":    map[string]any{"type": "string", "description": "Passphrase for direct private_key or for a saved connection with a key. Do not send with password or serial fields."},
-		"sudo_password": map[string]any{"type": "string", "description": "Deprecated session-only bootstrap. Never ask for or supply secrets. Configure ssh.sudo_password_env locally."},
 		"device":        map[string]any{"type": "string", "description": "Serial device path, for example /dev/ttyUSB0. Required when transport is serial; do not send with SSH fields."},
 		"baud_rate":     map[string]any{"type": "integer", "description": "Serial baud rate; omit for 115200. Do not send for SSH.", "minimum": 1, "maximum": 4000000},
 		"data_bits":     map[string]any{"type": "integer", "description": "Serial data bits; omit for 8. Do not send for SSH.", "enum": []int{5, 6, 7, 8}},
@@ -36,6 +35,7 @@ func connectionOpenOutputSchema() map[string]any {
 		"connection_id": map[string]any{"type": "string", "description": "Use this stable ID for subsequent SSH commands, files, and reconnection."},
 		"transport":     map[string]any{"type": "string", "enum": []string{"ssh", "serial"}, "description": "Opened transport."},
 		"capabilities":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Operations available on this active connection."},
+		"environment":   obj{"type": "object"}, "local_port": integer(1, 65535, "Loopback listener port."), "sudo_mode": choice("managed", "non_interactive"),
 	}, []string{"connection_id", "transport", "capabilities"})
 }
 
@@ -53,7 +53,7 @@ func connectionCloseOutputSchema() map[string]any {
 }
 
 func connectionListSchema() map[string]any {
-	return getCommonJSONSchema(map[string]any{"compact": flag("Merge saved and active SSH entries.")}, []string{})
+	return getCommonJSONSchema(map[string]any{"include_shared": flag("Check activity across processes sharing this database."), "compact": flag("Merge saved and active SSH entries.")}, []string{})
 }
 
 func connectionListOutputSchema() map[string]any {
@@ -190,44 +190,117 @@ func terminalCloseOutputSchema() map[string]any {
 
 type obj = map[string]any
 
-func str(d string) obj  { return obj{"type": "string", "description": d} }
+func str(d string) obj { return obj{"type": "string", "description": d} }
+
 func flag(d string) obj { return obj{"type": "boolean", "description": d} }
+
 func integer(min, max int64, d string) obj {
 	return obj{"type": "integer", "minimum": min, "maximum": max, "description": d}
 }
-func choice(values ...string) obj  { return obj{"type": "string", "enum": values} }
+
+func choice(values ...string) obj { return obj{"type": "string", "enum": values} }
+
 func listOf(item obj, max int) obj { return obj{"type": "array", "items": item, "maxItems": max} }
+
 func params(fields obj, required ...string) obj {
 	fields["connection_id"] = str("Saved SSH ID, automatically reopened.")
 	return getCommonJSONSchema(fields, append([]string{"connection_id"}, required...))
 }
+
 func sshExecSchema() obj {
 	a := params(obj{
-		"command":        str("Plain command without sudo or password. Runs as the login user by default."),
-		"sudo":           flag("Explicitly elevate the entire command using managed credentials or noninteractive sudo. Only with user authorization. Never include sudo in command."),
-		"sensitive":      flag("Do not record input or output in history."),
-		"connection_ids": listOf(str("Batch instead of connection_id. Foreground only, no elevation."), 8),
-		"background":     flag("Start a detached non-sensitive job. No sudo. Returns task_id."),
-		"output":         choice("both", "head", "tail"), "working_dir": str("POSIX directory, use /."), "timeout": integer(1, 3600, "Foreground seconds, default 30."), "max_output_chars": integer(1, 12000, "Combined response budget.")}, "command")
+		"command":          str("Plain command without sudo or password. Runs as the login user by default."),
+		"sudo":             flag("Explicitly elevate the entire command using managed credentials or noninteractive sudo. Only with user authorization. Never include sudo in command."),
+		"sensitive":        flag("Do not record input or output in history."),
+		"connection_ids":   listOf(str("Batch instead of connection_id. Foreground only, no elevation."), 8),
+		"background":       flag("Start a detached non-sensitive job. No sudo. Returns task_id."),
+		"output":           choice("both", "head", "tail"),
+		"working_dir":      str("POSIX directory, use /."),
+		"timeout":          integer(1, 3600, "Foreground seconds, default 30."),
+		"max_output_chars": integer(1, 12000, "Combined response budget."),
+	}, "command")
 	a["required"] = []string{"command"}
 	return a
 }
+
 func sshExecOutputSchema() obj {
-	return getCommonJSONSchema(obj{"state": str("success, failed, timeout, unknown or running"), "task_id": str("Background ID"), "exit_code": obj{"type": "integer"}, "stdout": str("Standard output"), "stderr": str("Diagnostics"), "execution_time": str("Duration"), "truncated": flag("Partial output"), "history_warning": str("Never replay for missing history."), "results": listOf(obj{"type": "object"}, 8)}, []string{})
+	return getCommonJSONSchema(obj{
+		"state":           str("success, failed, timeout, unknown or running"),
+		"task_id":         str("Background ID"),
+		"sudo":            flag("Elevation was requested."),
+		"retryable":       flag("Whether automatic replay is safe."),
+		"hint":            str("Recovery guidance."),
+		"exit_code":       obj{"type": "integer"},
+		"stdout":          str("Standard output"),
+		"stderr":          str("Diagnostics"),
+		"execution_time":  str("Duration"),
+		"truncated":       flag("Partial output"),
+		"history_warning": str("Never replay for missing history."),
+		"results":         listOf(obj{"type": "object"}, 8),
+	}, []string{})
 }
+
 func taskSchema() obj {
-	return params(obj{"operation": choice("list", "status", "read", "wait", "cancel", "forget"), "task_id": str("Required except for list."), "offset": integer(0, 16777216, "Byte offset."), "max_bytes": integer(1, 32768, "Read limit."), "timeout_ms": integer(1, 60000, "Wait budget.")}, "operation")
+	return params(obj{
+		"operation":  choice("list", "status", "read", "wait", "cancel", "forget"),
+		"task_id":    str("Required except for list."),
+		"offset":     integer(0, 16777216, "Byte offset."),
+		"max_bytes":  integer(1, 32768, "Read limit."),
+		"timeout_ms": integer(1, 60000, "Wait budget."),
+	}, "operation")
 }
+
 func readSchema() obj {
-	return params(obj{"path": str("POSIX remote text file, up to 8 MiB."), "start_line": integer(1, 9000000, "First line, inclusive."), "end_line": integer(1, 9000000, "Last line, inclusive."), "contains": str("Literal line filter."), "max_chars": integer(1, 65536, "Returned characters.")}, "path")
+	return params(obj{
+		"path":       str("POSIX remote text file, up to 8 MiB."),
+		"start_line": integer(1, 9000000, "First line, inclusive."),
+		"end_line":   integer(1, 9000000, "Last line, inclusive."),
+		"contains":   str("Literal line filter."),
+		"max_chars":  integer(1, 65536, "Returned characters."),
+	}, "path")
 }
+
 func editSchema() obj {
-	edit := getCommonJSONSchema(obj{"old_text": str("Exact match."), "new_text": str("Replacement."), "count": integer(1, 100000, "Required number of matches, default 1.")}, []string{"old_text", "new_text"})
-	return params(obj{"path": str("POSIX remote path."), "expected_revision": str("SHA-256 revision from remote_read, or missing to create."), "edits": listOf(edit, 100), "dry_run": flag("Preview diff without writing."), "backup": flag("Save the previous content."), "restore_from": str("Backup path returned by prior edit."), "content": str("Only to create a missing file.")}, "path", "expected_revision")
+	edit := getCommonJSONSchema(obj{
+		"old_text": str("Exact match."),
+		"new_text": str("Replacement."),
+		"count":    integer(1, 100000, "Required number of matches, default 1."),
+	}, []string{"old_text", "new_text"})
+	return params(obj{
+		"path":              str("POSIX remote path."),
+		"expected_revision": str("SHA-256 revision from remote_read, or missing to create."),
+		"edits":             listOf(edit, 100),
+		"dry_run":           flag("Preview diff without writing."),
+		"backup":            flag("Save the previous content."),
+		"restore_from":      str("Backup path returned by prior edit."),
+		"content":           str("Only to create a missing file."),
+	}, "path", "expected_revision")
 }
+
 func sftpTransferSchema() obj {
-	return params(obj{"operation": choice("upload", "download", "sync"), "local_path": str("Native local path."), "remote_path": str("POSIX remote path."), "create_dirs": flag("Create parent directories (default true)."), "overwrite": flag("Allow updates."), "strategy": choice("incremental"), "dry_run": flag("Preview sync."), "exclude": listOf(str("Sync exclusion glob."), 128), "delete_extra": flag("Prune previewed extra regular files during sync."), "plan_revision": str("Reviewed sync plan.")}, "operation", "local_path", "remote_path")
+	return params(obj{
+		"operation":         choice("upload", "download", "sync"),
+		"local_path":        str("Native local path."),
+		"remote_path":       str("POSIX remote path."),
+		"create_dirs":       flag("Create parent directories (default true)."),
+		"overwrite":         flag("Allow updates."),
+		"expected_revision": str("Single file upload revision guard."),
+		"strategy":          choice("incremental"),
+		"dry_run":           flag("Preview sync."),
+		"exclude":           listOf(str("Sync exclusion glob."), 128),
+		"delete_extra":      flag("Prune previewed extra regular files during sync."),
+		"plan_revision":     str("Reviewed sync plan."),
+	}, "operation", "local_path", "remote_path")
 }
+
 func sftpManageSchema() obj {
-	return params(obj{"operation": choice("list", "stat", "mkdir", "delete", "rename"), "remote_path": str("POSIX path. Required except for list."), "destination": str("New path for rename."), "recursive": flag("Defaults true for mkdir only."), "offset": integer(0, 10000000, "List offset."), "limit": integer(1, 200, "Page size."), "mode": str("Octal mkdir permissions.")}, "operation")
+	return params(obj{
+		"operation":   choice("list", "stat", "mkdir", "delete", "rename"),
+		"remote_path": str("POSIX path. Required except for list."),
+		"destination": str("New path for rename."),
+		"recursive":   flag("Defaults true for mkdir only."),
+		"offset":      integer(0, 10000000, "List offset."),
+		"limit":       integer(1, 200, "Page size."),
+		"mode":        str("Octal mkdir permissions."),
+	}, "operation")
 }

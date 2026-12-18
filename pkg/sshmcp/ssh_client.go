@@ -3,7 +3,6 @@ package sshmcp
 import (
 	"context"
 	"fmt"
-	"golang.org/x/crypto/ssh/knownhosts"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // CreateSSHClient creates an SSH client with the given parameters
@@ -78,9 +78,14 @@ func CreateSSHClient(host string, port int, username string, authConfig *AuthCon
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
 	// Direct-tcpip channels may not support socket deadlines.
-	timer := time.AfterFunc(timeout, func() { conn.Close() })
+	var timer *time.Timer
+	if timeout > 0 {
+		timer = time.AfterFunc(timeout, func() { conn.Close() })
+	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
-	timer.Stop()
+	if timer != nil {
+		timer.Stop()
+	}
 	if timeout > 0 {
 		_ = conn.SetDeadline(time.Time{})
 	}

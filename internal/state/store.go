@@ -331,6 +331,7 @@ func (s *Store) RecordHistory(entry HistoryEntry) error {
 func (s *Store) ListHistory(connectionID string, limit int) ([]HistoryEntry, error) {
 	return s.HistoryPage(connectionID, limit, 0, "")
 }
+
 func (s *Store) HistoryPage(connectionID string, limit int, before int64, instance string) ([]HistoryEntry, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -381,6 +382,7 @@ func scanProfile(row rowScanner) (ConnectionProfile, error) {
 func (s *Store) ConfigureHistory(limit, days int, budget int64, disabled bool) {
 	s.historyLimit, s.historyDays, s.historyBytes, s.disableHistory = limit, days, budget, disabled
 }
+
 func (s *Store) pruneHistory(id string) error {
 	if s.historyLimit > 0 {
 		if _, e := s.write(`DELETE FROM execution_history WHERE connection_id=? AND id <= (SELECT id FROM execution_history WHERE connection_id=? ORDER BY id DESC LIMIT 1 OFFSET ?)`, id, id, s.historyLimit); e != nil {

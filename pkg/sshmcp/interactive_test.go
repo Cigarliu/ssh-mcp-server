@@ -198,7 +198,7 @@ func TestInteractiveShell_RawMode(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Logf("Raw mode output: %s", stdout)
-	assert.Regexp(t, `(?m)^/[^\r\n]*`, stdout, "pwd should report an absolute POSIX path")
+	assert.Regexp(t, `(?m)^/[^\r\n]*`, stripANSI(stdout), "pwd should report an absolute POSIX path")
 
 	t.Log("✅ Raw mode test successful")
 }

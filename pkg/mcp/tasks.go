@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"github.com/cigar/sshmcp/pkg/sshmcp"
-	"github.com/google/uuid"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/cigar/sshmcp/pkg/sshmcp"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // A private workspace per job. The transient supervisor alone signals
@@ -117,11 +118,18 @@ test -d "$d" && test ! -L "$d" || exit 74
 	}
 	script += `echo "$state $rc $(wc -c < "$d/output")"
 `
+	if op == "wait" {
+		script += "if test \"$state\" != running && test \"$state\" != cancelling; then\n"
+	}
 	if op == "read" || op == "wait" {
 		script += fmt.Sprintf(`tail -c +%d "$d/output" | head -c %d | base64`, offset+1, limit)
 	}
+	if op == "wait" {
+		script += "\nfi"
+	}
 	return script
 }
+
 func (s *Server) handleTask(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	op, id := stringArg(args, "operation"), stringArg(args, "task_id")
 	if op != "list" && !jobPattern.MatchString(id) {
@@ -135,7 +143,11 @@ func (s *Server) handleTask(ctx context.Context, _ *mcp.CallToolRequest, args ma
 	offset := intArg(args, "offset", 0)
 	deadline := time.Now().Add(time.Duration(intArg(args, "timeout_ms", 5000)) * time.Millisecond)
 	for {
-		r, e := session.Run(ctx, taskScript(id, op, offset, limit), "", 10*time.Second)
+		request := op
+		if op == "wait" && !time.Now().Before(deadline) {
+			request = "read"
+		}
+		r, e := session.Run(ctx, taskScript(id, request, offset, limit), "", 10*time.Second)
 		if e != nil {
 			return terminalError(e)
 		}
@@ -159,7 +171,7 @@ func (s *Server) handleTask(ctx context.Context, _ *mcp.CallToolRequest, args ma
 			return terminalError(fmt.Errorf("invalid task response"))
 		}
 		running := state == "running" || state == "cancelling"
-		if op == "wait" && running && time.Now().Before(deadline) {
+		if request == "wait" && running {
 			select {
 			case <-ctx.Done():
 				return terminalError(ctx.Err())

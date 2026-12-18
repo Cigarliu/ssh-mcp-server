@@ -72,7 +72,7 @@ type Config struct {
 type SSHConfig struct {
 	SudoPasswordEnv   map[string]string `mapstructure:"sudo_password_env"`
 	KnownHosts        string            `mapstructure:"known_hosts"`
-	Pins              map[string]string `mapstructure:"pins"`
+	Pins              map[string]string `mapstructure:"-"`
 	JumpHosts         map[string]string `mapstructure:"jump_hosts"`
 	DefaultPort       int               `mapstructure:"default_port"`
 	Timeout           time.Duration     `mapstructure:"timeout"`
@@ -175,6 +175,8 @@ func LoadConfigWithPath(configPath string) (*Config, string, error) {
 	if err := v.Unmarshal(&config); err != nil {
 		return nil, "", fmt.Errorf("unmarshal config: %w", err)
 	}
+	// Viper flattens dotted map keys when unmarshalling. Read endpoint keys intact.
+	config.SSH.Pins = v.GetStringMapString("ssh.pins")
 	if config.State.DatabasePath == "" {
 		homeDir, err := os.UserHomeDir()
 		if err != nil {

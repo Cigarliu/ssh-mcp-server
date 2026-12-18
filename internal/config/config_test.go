@@ -77,3 +77,28 @@ func TestLoadConfigWithPathKeepsExistingConfig(t *testing.T) {
 		t.Fatal("existing config was overwritten")
 	}
 }
+
+func TestV2SSHSettings(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "settings.yaml")
+	e := os.WriteFile(f, []byte(`ssh:
+  timeout: 7s
+  pins:
+    "127.0.0.1:2022": "SHA256:TestOnly"
+  sudo_password_env:
+    demo: MY_SUDO_TEST
+  jump_hosts:
+    demo: via
+state:
+  history_limit: 10
+`), 0600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	v, e := LoadConfig(f)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if v.SSH.Pins["127.0.0.1:2022"] != "SHA256:TestOnly" || v.SSH.SudoPasswordEnv["demo"] != "MY_SUDO_TEST" || v.SSH.JumpHosts["demo"] != "via" || v.State.HistoryLimit != 10 {
+		t.Fatalf("invalid settings: %v", v.SSH.Pins)
+	}
+}

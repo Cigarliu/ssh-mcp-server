@@ -3,12 +3,13 @@ package sshmcp
 import (
 	"context"
 	"fmt"
-	"github.com/pkg/sftp"
 	"io"
 	"net"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 // Only the initializer holds filesMu across network calls. Close can always
@@ -46,8 +47,15 @@ func (s *Session) ensureFiles() error {
 }
 
 func (s *Session) Capabilities() []string {
+	_ = s.ensureFiles()
+	return s.KnownCapabilities()
+}
+
+func (s *Session) KnownCapabilities() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	names := []string{"exec", "terminal", "tui"}
-	if s.ensureFiles() == nil {
+	if s.SFTPClient != nil {
 		names = append(names, "files")
 		for _, ext := range []string{"hardlink", "posix-rename", "fsync"} {
 			if _, ok := s.SFTPClient.HasExtension(ext + "@openssh.com"); ok {

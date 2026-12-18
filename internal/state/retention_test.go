@@ -1,10 +1,11 @@
 package state
 
 import (
-	"github.com/stretchr/testify/require"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestHistoryLimits(t *testing.T) {

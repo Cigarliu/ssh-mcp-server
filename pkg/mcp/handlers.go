@@ -19,19 +19,6 @@ const (
 	maxDirectoryEntries   = 200
 )
 
-func formatBytes(bytes float64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%.1f B", bytes)
-	}
-	div, exp := int64(unit), 0
-	for n := bytes / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", bytes/float64(div), "KMGTPE"[exp])
-}
-
 func truncateCommandOutput(stdout, stderr string, limit int) (string, string, bool) {
 	stdout, stdoutTruncated := truncateText(stdout, limit)
 	remaining := limit - len([]rune(stdout))
@@ -110,6 +97,9 @@ func (s *Server) handleSFTPTransfer(ctx context.Context, _ *mcp.CallToolRequest,
 	}
 	remotePath := stringArg(args, "remote_path")
 
+	if operation != "upload" && hasAnyArg(args, "expected_revision") {
+		return terminalError(fmt.Errorf("expected_revision is for file uploads"))
+	}
 	if operation != "sync" && hasAnyArg(args, "dry_run", "exclude", "delete_extra", "plan_revision", "strategy") {
 		return terminalError(fmt.Errorf("sync options require operation=sync"))
 	}
@@ -122,35 +112,25 @@ func (s *Server) handleSFTPTransfer(ctx context.Context, _ *mcp.CallToolRequest,
 		result, e := session.Sync(ctx, localPath, remotePath, o)
 		return report(result, e)
 	case "upload":
-		result, err := session.UploadFile(localPath, remotePath, createDirs, overwrite)
+		result, err := session.UploadChecked(ctx, localPath, remotePath, createDirs, overwrite, stringArg(args, "expected_revision"))
 		if err != nil {
-			return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Upload failed: %v", err)), IsError: true}, nil, nil
+			return report(nil, err)
 		}
-		return sftpTransferResult("Upload", localPath, remotePath, result), nil, nil
+		return transferResponse("upload", localPath, remotePath, result)
 	case "download":
 		result, err := session.DownloadFile(remotePath, localPath, createDirs, overwrite)
 		if err != nil {
 			return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Download failed: %v", err)), IsError: true}, nil, nil
 		}
-		return sftpTransferResult("Download", localPath, remotePath, result), nil, nil
+		return transferResponse("download", localPath, remotePath, result)
 	}
 
 	return &mcp.CallToolResult{Content: textContent("operation must be upload, download or sync"), IsError: true}, nil, nil
 }
 
-func sftpTransferResult(operation, localPath, remotePath string, result *sshmcp.FileTransferResult) *mcp.CallToolResult {
-	output := fmt.Sprintf("%s successful:\n", operation)
-	output += fmt.Sprintf("  Status: %s\n", result.Status)
-	output += fmt.Sprintf("  Local: %s\n", localPath)
-	output += fmt.Sprintf("  Remote: %s\n", remotePath)
-	output += fmt.Sprintf("  Size: %s\n", formatBytes(float64(result.FileSize)))
-	output += fmt.Sprintf("  Transferred: %s\n", formatBytes(float64(result.BytesTransferred)))
-	output += fmt.Sprintf("  Progress: %.1f%%\n", result.Progress)
-	if result.Speed != "" {
-		output += fmt.Sprintf("  Speed: %s\n", result.Speed)
-	}
-	output += fmt.Sprintf("  Duration: %s\n", result.Duration)
-	return &mcp.CallToolResult{Content: textContent(output)}
+func transferResponse(op, local, remote string, result *sshmcp.FileTransferResult) (*mcp.CallToolResult, any, error) {
+	return terminalJSON(obj{"operation": op, "status": result.Status, "local_path": local, "remote_path": remote,
+		"bytes_transferred": result.BytesTransferred, "duration": result.Duration, "speed": result.Speed})
 }
 
 // handleSFTPManage performs one task-oriented remote path operation.
@@ -210,7 +190,7 @@ func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, arg
 		if err := session.MakeDirectory(remotePath, boolArgDefault(args, "recursive", true), mode); err != nil {
 			return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Mkdir failed: %v", err)), IsError: true}, nil, nil
 		}
-		return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Directory created: %s", remotePath))}, nil, nil
+		return terminalJSON(obj{"directory": remotePath, "status": "success"})
 	case "delete":
 		if remotePath == "" {
 			return &mcp.CallToolResult{Content: textContent("remote_path is required for delete"), IsError: true}, nil, nil
@@ -218,7 +198,7 @@ func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, arg
 		if err := session.RemoveFile(remotePath, boolArgDefault(args, "recursive", false)); err != nil {
 			return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Delete failed: %v", err)), IsError: true}, nil, nil
 		}
-		return &mcp.CallToolResult{Content: textContent(fmt.Sprintf("Deleted: %s", remotePath))}, nil, nil
+		return terminalJSON(obj{"deleted": remotePath, "status": "success"})
 	}
 
 	return &mcp.CallToolResult{Content: textContent("expected list, stat, mkdir, rename, or delete"), IsError: true}, nil, nil

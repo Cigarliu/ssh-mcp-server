@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/cigar/sshmcp/pkg/sshmcp"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"maps"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cigar/sshmcp/pkg/sshmcp"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // This is a UX guardrail for common mistakes, not a shell security boundary.
@@ -26,10 +27,12 @@ func (s *Server) resolve(id string) (*sshmcp.Session, error) {
 	}
 	return s.openSSHConnection(map[string]any{"connection_id": id})
 }
+
 func toolFailure(body map[string]any) (*mcp.CallToolResult, any, error) {
 	encoded, _ := json.Marshal(body)
 	return &mcp.CallToolResult{IsError: true, Content: textContent(string(encoded))}, nil, nil
 }
+
 func (s *Server) handleSSHExec(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	if failure := checkRemotePath(args, "working_dir", true); failure != nil {
 		return failure, nil, nil
@@ -124,7 +127,7 @@ func (s *Server) handleSSHExec(ctx context.Context, _ *mcp.CallToolRequest, args
 	if state == "failed" && !sudo && strings.Contains(strings.ToLower(stderr), "permission denied") {
 		payload["hint"] = "If authorized, use sudo=true with a plain command. Check for partial effects first."
 	}
-	if !sensitive {
+	if !sensitive && !secretSyntax.MatchString(stdout) && !secretSyntax.MatchString(stderr) {
 		input := cmd
 		if sudo {
 			input = "[sudo] " + cmd
@@ -135,6 +138,7 @@ func (s *Server) handleSSHExec(ctx context.Context, _ *mcp.CallToolRequest, args
 	}
 	return terminalJSON(payload)
 }
+
 func selectOutput(out, errOut string, limit int, mode string) (string, string, bool) {
 	trim := func(v string, n int) (string, bool) {
 		a := []rune(v)

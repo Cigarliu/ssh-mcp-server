@@ -1,4 +1,4 @@
-# SSH MCP Server
+# SSH MCP Server 2.0 RC1
 
 [English](README.md) | **简体中文**
 
@@ -9,18 +9,72 @@
 - SSH 命令执行、SFTP 上传下载和目录管理。
 - SSH Shell/TUI 与串口终端，支持受控读写、输出偏移和明确完成状态。
 - 基于 SQLite 的连接档案与命令历史，跨 MCP 实例和重启保留。
-- 固定、面向模型的 11 个日常工具。
+- 固定、面向模型的 14 个日常工具。
 - 严格 stdio 协议边界：MCP 数据只写入 stdout，日志只写入 stderr。
+
+## 2.0 使用指南
+
+下载对应系统与架构的单个可执行文件。2.0 候选版覆盖 Windows、Linux、macOS 的 AMD64 与 ARM64，远端示例适用于 POSIX Shell。初次升级请关闭旧版进程，备份状态库和配置，再让每个 IDE 使用相同的新程序和本地状态库。
+
+**主机身份验证**。默认读取本机 `~/.ssh/known_hosts`。可通过本地配置 `ssh.known_hosts` 或环境变量 `SSHMCP_KNOWN_HOSTS` 指定其他文件。也可在 `ssh.pins` 配置按 `主机名:端口` 匹配的可信 SHA-256 指纹。指纹设置优先。首次使用和指纹变化都要从独立渠道核对主机身份。工具参数无法关闭验证。
+
+### 权限与凭据
+
+普通命令直接使用已保存的 ID，按需重连。只有用户授权提权时才在 `ssh_exec` 中指定 `sudo: true`。
+
+```json
+{"connection_id":"lab","command":"id -u","sudo":true}
+```
+
+- `command` 填业务命令，无须前缀。常见手写 `sudo` 会返回 `USE_SUDO_FLAG`，本次未执行。提权覆盖整条命令和工作目录切换，请拆开普通与管理员操作。
+- `managed` 表示服务从本地取得了提权凭据。`non_interactive` 表示只尝试免交互授权。两者均不预先保证目标的 sudo 策略允许执行。服务使用 `sudo -- /bin/sh -c` 的方式执行授权命令，严格限定可执行程序的策略可能拒绝。请保留原有最小权限策略。
+- 在已配置的可信连接上，将 `ssh.sudo_password_env.lab` 设为存放测试机 sudo 密码的环境变量名，由 IDE 进程在本地提供。不要把密码值放在 YAML、命令、对话或终端里。示例中的环境变量名可以自定义。映射须绑定已有连接，避免首次注册时向新主机传送凭据。
+- `SUDO_UNAVAILABLE` 表示未确认管理员命令启动，停止并在本地检查凭据及策略。命令已启动后返回非零退出码时，按业务失败处理。`timeout`、`unknown` 和历史写入警告都不能作为重放依据。
+- 原始交互终端不做密码注入。手写命令检测只用于减少误用，无法隔离任意 Shell 输入。后台、批量及 SFTP 操作均不提供托管提权。
+
+### 按任务选择工具
+
+| 工具 | 参数与行为 |
+| --- | --- |
+| `connection_open` | 首次登记或显式探测。`probe: false` 跳过 Shell 环境探测，`refresh: true` 刷新缓存。返回系统、架构、Shell、工作目录和工具可用性。未提供 SFTP 的设备仍可使用 SSH |
+| `connection_list` | `compact: true` 合并同名记录。`include_shared: true` 返回共享同一状态库的实例是否持有连接。`active` 仅指本进程 |
+| `connection_close` | 释放本进程连接、终端和转发。保留连接档案与后台任务 |
+| `connection_history` | `summary` 省略输出，`instance_id` 筛选来源，`before_id` 接续较早记录。`sensitive: true` 可让单次命令或交互跳过保存。保留条数、天数与字节数按连接配置，默认禁用清理 |
+| `ssh_exec` | `output` 可选 `head`、`tail`、`both`，超长输出分流保留首尾。`connection_ids` 可替代单个 ID 明确指定最多八台主机，按输入顺序分开报告结果 |
+| `task_manage` | 管理 `ssh_exec(background=true)` 创建的任务，支持 `list/status/read/wait/cancel/forget`。按任务 ID 和字节偏移获取结果 |
+| `remote_read` | 用 `path`、`start_line`、`end_line` 和 `contains` 读取或检索。行号从 1 开始。返回整份文件的 `revision`。单行超长时检查 `partial_line` |
+| `remote_edit` | `expected_revision` 必填。每项 `old_text` 默认恰好匹配一次。多项按顺序校验，全部成功后替换。`dry_run` 预览，`backup` 备份，`restore_from` 配合当前版本恢复。新建用 `expected_revision: "missing"` 与 `content` |
+| `sftp_transfer` | 上传、下载、增量同步。单文件上传可带 `expected_revision`。默认禁止覆盖 |
+| `sftp_manage` | `list/stat/mkdir/rename/delete`。分页用 `offset` 和 `limit`，递归列表返回相对路径。重命名使用 `destination` |
+| `terminal_open`、`terminal_interact`、`terminal_view`、`terminal_close` | 交互式 SSH、TUI 和本机串口。终端 ID 仅在本进程有效。全屏视图仅用于 TUI |
+
+### 多个 IDE 同时编辑
+
+先读取文件，再把返回的实际版本填入修改请求。预览时仅返回变更范围的简短对比，`revision` 是拟写入内容的版本。正式提交仍须使用读取时的版本。
+
+```json
+{"connection_id":"lab","path":"/opt/app/config.ini","expected_revision":"sha256:…","edits":[{"old_text":"timeout=30","new_text":"timeout=45"}],"backup":true}
+```
+
+支持 8 MiB 以内的 UTF-8、带 BOM 的 UTF-8 和带 BOM 的 UTF-16，保留原编码与常用换行风格。收到 `VERSION_CONFLICT` 后重新读取并核对其他修改，禁止只更新版本号再次覆盖。共享同一本地状态库的协作实例会在提交阶段互斥，并重新核对内容。其他机器、直接执行的 Shell 命令及外部编辑器仍可与这一步竞争。无版本条件的显式覆盖采用最后一次成功提交的结果。
+
+### 后台任务、同步和弱网
+
+- 后台任务使用目标账户的 `$HOME/.sshmcp-v2-jobs`，要求可写的 HOME、POSIX Shell、`setsid`、`nohup`、`mkfifo`、`head`、`tail`、`base64` 等工具。无需常驻服务。仅用于非敏感、无交互任务。远端按任务保留前 16 MiB 合并输出，更多内容丢弃。请用 `forget` 清理已结束的记录。
+- 其他 IDE 可在同一远程账户下查询。`read` 与 `wait` 使用 `next_offset` 续读。跨多字节字符的片段可能返回 Base64。`wait` 超时不等于命令失败。取消是尽力终止进程组，已独立脱离的后代可能存活。设备重启、清理登录会话的策略和远端掉电都可能终止任务。
+- `operation: "sync"` 从本地目录单向同步到远端。用 `exclude` 指定 glob。优先通过远端 `sha256sum` 比较，缺少工具则通过 SFTP 读取校验。先用 `dry_run: true`，检查后携带 `plan_revision` 提交。更新文件需 `overwrite: true`。清理额外普通文件还须同时启用 `delete_extra` 并提供完整预览的版本。超过 100 项时请缩小清理范围。不自动删除目录。
+- `ssh.jump_hosts` 将目标 ID 映射到另一条已保存连接，只允许单跳。`connection_open.forward_port` 将远端回环端口映射到本机 `127.0.0.1` 的临时端口。仅用于授权开发服务。SSH 断开后需重建转发。
 
 ## 安装
 
-**推荐：使用 GitHub Releases 的预编译包。** 下载与你的平台匹配的归档，解压后将 `sshmcp`（Windows 为 `sshmcp.exe`）放在稳定目录。每个归档包含示例配置、双语 README 和许可证。
+**候选版可使用 PR 的构建产物或从源码构建。** 下载与你的平台匹配的归档，解压后将 `sshmcp`（Windows 为 `sshmcp.exe`）放在稳定目录。配置示例和使用说明见仓库。
 
 从源码构建需要 Go `1.25.0` 或更高版本：
 
 ```bash
 git clone https://github.com/Cigarliu/ssh-mcp-server.git
 cd ssh-mcp-server
+git switch feat/ssh-mcp-v2
 go build -o sshmcp ./cmd/server
 ```
 
@@ -71,10 +125,10 @@ go build -o sshmcp ./cmd/server
 
 `connection_list` 仅返回连接 ID、描述、活动状态和本机串口；不会返回地址、用户名、密码或私钥路径。`connection_history` 可查询持久化的 `ssh_exec` 与 `terminal_interact` 记录。
 
-普通命令使用：
+已保存的连接可以直接执行普通命令。
 
 ```text
-connection_open -> ssh_exec -> connection_close
+ssh_exec(connection_id, command)
 ```
 
 交互式 Shell、REPL 或 TUI 使用：
@@ -85,7 +139,7 @@ connection_open -> terminal_open -> terminal_interact -> terminal_close -> conne
 
 `terminal_interact` 默认使用 `wait: "quiet"`。仅在已知完整提示符或分隔符时使用 `wait: "until"`；`until` 是字面量，不是正则表达式。返回 `limit_reached` 时使用 `next_offset` 继续读取。
 
-服务始终暴露同一套 11 个面向模型的工具：连接打开、关闭、列表与历史；一次性 SSH 命令；任务型 SFTP 传输与管理；以及终端打开、交互、查看和关闭。不再提供工具 profile、公开的 `session_id`、alias 或旧 host 管理 API。
+原有 11 个工具名保留，新增 `remote_read`、`remote_edit` 和 `task_manage`。
 
 ## 配置与安全
 
@@ -145,7 +199,7 @@ go test -race ./...
 
 本地 SSH 与串口集成测试均为显式 opt-in，不会在默认测试中访问设备或读取真实凭据。
 
-维护者推送版本 tag 后，GitHub Actions 会构建 Linux（amd64、arm64）、macOS（amd64、arm64）和 Windows（amd64）归档，并创建对应 Release：
+维护者推送版本 tag 后，GitHub Actions 会构建 Linux（amd64、arm64）、macOS（amd64、arm64）和 Windows（amd64、arm64）归档，并创建对应 Release：
 
 ```bash
 git tag -a vX.Y.Z -m "Release vX.Y.Z"

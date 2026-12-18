@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"github.com/cigar/sshmcp/internal/fileio"
 	"io"
 	"os"
 	"path"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/cigar/sshmcp/internal/fileio"
 )
 
 func (s *Session) checkSize(n int64) error {
@@ -19,6 +20,7 @@ func (s *Session) checkSize(n int64) error {
 	}
 	return nil
 }
+
 func (s *Session) copyFile(ctx context.Context, dst io.Writer, src io.Reader, size int64) (int64, error) {
 	if err := s.checkSize(size); err != nil {
 		return 0, err
@@ -100,6 +102,7 @@ type Conflict struct{ Expected, Current string }
 func (c *Conflict) Error() string {
 	return "VERSION_CONFLICT: re-read the current file before applying edits"
 }
+
 func (s *Session) compare(name, want string) error {
 	got, e := s.digest(name)
 	if os.IsNotExist(e) {
@@ -112,6 +115,7 @@ func (s *Session) compare(name, want string) error {
 	}
 	return nil
 }
+
 func (s *Session) digest(name string) (string, error) {
 	info, err := s.SFTPClient.Lstat(name)
 	if err != nil {
@@ -130,6 +134,7 @@ func (s *Session) digest(name string) (string, error) {
 	defer f.Close()
 	return digest(f, info.Size())
 }
+
 func digest(src io.Reader, size int64) (string, error) {
 	h := sha256.New()
 	n, e := io.Copy(h, io.LimitReader(src, size+1))

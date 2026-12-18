@@ -56,7 +56,7 @@ def start():
         cwd=d,
     )
     clients.append(p)
-    rpc(
+    init = rpc(
         p,
         "initialize",
         {
@@ -67,6 +67,7 @@ def start():
         1,
     )
     rpc(p, "notifications/initialized", {}, None)
+    p.instructions = init.get("instructions", "")
     return p
 
 

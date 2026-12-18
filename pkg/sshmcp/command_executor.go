@@ -3,11 +3,12 @@ package sshmcp
 import (
 	"context"
 	"fmt"
-	"github.com/google/uuid"
-	"golang.org/x/crypto/ssh"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
 )
 
 func (s *Session) ExecuteCommand(command string, timeout time.Duration) (*CommandResult, error) {
@@ -23,12 +24,14 @@ func (s *Session) ExecuteCommandWithWorkingDir(command, dir string, timeout time
 func (s *Session) Run(parent context.Context, command, dir string, timeout time.Duration) (*CommandResult, error) {
 	return s.RunAs(parent, command, dir, timeout, false)
 }
+
 func (s *Session) SudoMode() string {
 	if s.AuthConfig != nil && s.AuthConfig.SudoPassword != "" {
 		return "managed"
 	}
 	return "non_interactive"
 }
+
 func (s *Session) RunAs(parent context.Context, command, dir string, timeout time.Duration, elevate bool) (*CommandResult, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
@@ -160,6 +163,7 @@ func (b *outputBuffer) Write(p []byte) (int, error) {
 	b.last = append(b.last, p...)
 	return n, nil
 }
+
 func (b *outputBuffer) snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

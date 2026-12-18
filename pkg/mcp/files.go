@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
 	"github.com/cigar/sshmcp/pkg/sshmcp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -15,6 +16,7 @@ func decodeArgs(args map[string]any, target any) error {
 	}
 	return json.Unmarshal(encoded, target)
 }
+
 func report(result map[string]any, err error) (*mcp.CallToolResult, any, error) {
 	if err == nil {
 		return terminalJSON(result)
@@ -32,6 +34,7 @@ func report(result map[string]any, err error) (*mcp.CallToolResult, any, error) 
 	}
 	return toolFailure(result)
 }
+
 func (s *Server) handleRead(_ context.Context, _ *mcp.CallToolRequest, a map[string]any) (*mcp.CallToolResult, any, error) {
 	if f := checkRemotePath(a, "path", false); f != nil {
 		return f, nil, nil
@@ -42,6 +45,7 @@ func (s *Server) handleRead(_ context.Context, _ *mcp.CallToolRequest, a map[str
 	}
 	return report(sess.ReadText(stringArg(a, "path"), intArg(a, "start_line", 1), intArg(a, "end_line", 0), intArg(a, "max_chars", 12000), stringArg(a, "contains")))
 }
+
 func (s *Server) handleEdit(ctx context.Context, _ *mcp.CallToolRequest, a map[string]any) (*mcp.CallToolResult, any, error) {
 	if f := checkRemotePath(a, "path", false); f != nil {
 		return f, nil, nil

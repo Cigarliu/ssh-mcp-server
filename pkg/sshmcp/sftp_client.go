@@ -58,6 +58,13 @@ func transferResult(op, src string, start time.Time, n int64, err error) (*FileT
 }
 
 func (s *Session) UploadFile(local, remote string, createDirs, overwrite bool) (*FileTransferResult, error) {
+	return s.UploadChecked(context.Background(), local, remote, createDirs, overwrite, "")
+}
+
+func (s *Session) UploadChecked(ctx context.Context, local, remote string, createDirs, overwrite bool, expected string) (*FileTransferResult, error) {
+	if expected != "" && ((expected == "missing") == overwrite) {
+		return nil, fmt.Errorf("existing revision requires overwrite=true and missing requires overwrite=false")
+	}
 	if err := transferPath(remote); err != nil {
 		return nil, err
 	}
@@ -66,7 +73,7 @@ func (s *Session) UploadFile(local, remote string, createDirs, overwrite bool) (
 	}
 	defer s.endIO()
 	start := time.Now()
-	info, err := os.Stat(local)
+	info, err := os.Lstat(local)
 	if err != nil {
 		return nil, err
 	}
@@ -84,15 +91,21 @@ func (s *Session) UploadFile(local, remote string, createDirs, overwrite bool) (
 		f, err = os.Open(local)
 		if err == nil {
 			defer f.Close()
-			total, err = s.uploadOne(f, remote, overwrite)
+			total, err = s.uploadOne(ctx, f, remote, overwrite, expected)
 		}
 	} else {
+		if expected != "" {
+			return nil, fmt.Errorf("expected_revision requires a single file")
+		}
 		root, e := os.OpenRoot(local)
 		if e != nil {
 			return nil, e
 		}
 		defer root.Close()
 		err = fs.WalkDir(root.FS(), ".", func(rel string, entry fs.DirEntry, walkErr error) error {
+			if e := ctx.Err(); e != nil {
+				return e
+			}
 			if walkErr != nil {
 				return walkErr
 			}
@@ -124,7 +137,7 @@ func (s *Session) UploadFile(local, remote string, createDirs, overwrite bool) (
 				return err
 			}
 			defer f.Close()
-			n, err := s.uploadOne(f, dest, overwrite)
+			n, err := s.uploadOne(ctx, f, dest, overwrite, "")
 			total += n
 			return err
 		})
@@ -134,7 +147,7 @@ func (s *Session) UploadFile(local, remote string, createDirs, overwrite bool) (
 
 // Only publish closed, complete files. Never emulate no-replace with a
 // Stat/Create pair, or emulate POSIX rename by first deleting the target.
-func (s *Session) uploadOne(src *os.File, dest string, overwrite bool) (int64, error) {
+func (s *Session) uploadOne(ctx context.Context, src *os.File, dest string, overwrite bool, expected string) (int64, error) {
 	info, err := src.Stat()
 	if err != nil {
 		return 0, err
@@ -142,7 +155,7 @@ func (s *Session) uploadOne(src *os.File, dest string, overwrite bool) (int64, e
 	if !info.Mode().IsRegular() {
 		return 0, fmt.Errorf("not a regular source file")
 	}
-	return s.publish(context.Background(), src, info.Size(), dest, overwrite, "")
+	return s.publish(ctx, src, info.Size(), dest, overwrite, expected)
 }
 
 func (s *Session) publish(ctx context.Context, src io.Reader, size int64, dest string, overwrite bool, expected string) (int64, error) {
@@ -347,6 +360,7 @@ func formatBytes(bytes float64) string {
 func (s *Session) ListDirectory(remotePath string, recursive bool) ([]FileInfo, error) {
 	return s.ListPage(remotePath, recursive, 0, 0)
 }
+
 func (s *Session) ListPage(remotePath string, recursive bool, skip, limit int) ([]FileInfo, error) {
 	if err := s.beginFiles(remotePath); err != nil {
 		return nil, err
@@ -495,7 +509,7 @@ func (s *Session) GetFileInfo(remotePath string) (*FileInfo, error) {
 	}
 	defer s.endIO()
 
-	info, err := s.SFTPClient.Stat(remotePath)
+	info, err := s.SFTPClient.Lstat(remotePath)
 	if err != nil {
 		return nil, fmt.Errorf("stat remote file: %w", err)
 	}

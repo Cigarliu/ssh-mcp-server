@@ -36,6 +36,7 @@ type document struct {
 }
 
 func revision(raw []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) }
+
 func (s *Session) document(name string) (document, error) {
 	var d document
 	info, e := s.SFTPClient.Lstat(name)
@@ -62,6 +63,7 @@ func (s *Session) document(name string) (document, error) {
 	}
 	return decodeDocument(data)
 }
+
 func decodeDocument(data []byte) (document, error) {
 	d := document{raw: data, revision: revision(data), encoding: "utf-8", ending: "LF"}
 	switch {
@@ -91,6 +93,7 @@ func decodeDocument(data []byte) (document, error) {
 	}
 	return d, nil
 }
+
 func (d document) encode(v string) []byte {
 	switch d.encoding {
 	case "utf-8-bom":
@@ -105,12 +108,14 @@ func (d document) encode(v string) []byte {
 	}
 	return []byte(v)
 }
+
 func (d document) normalize(v string) string {
 	if d.ending == "CRLF" {
 		return strings.ReplaceAll(strings.ReplaceAll(v, "\r\n", "\n"), "\n", "\r\n")
 	}
 	return v
 }
+
 func (s *Session) ReadText(name string, start, end, maxChars int, contains string) (map[string]any, error) {
 	if err := transferPath(name); err != nil {
 		return nil, err
@@ -188,6 +193,7 @@ func (d document) apply(edits []Edit) ([]byte, error) {
 	}
 	return d.encode(v), nil
 }
+
 func (s *Session) EditText(ctx context.Context, name string, p Patch) (map[string]any, error) {
 	if err := transferPath(name); err != nil {
 		return nil, err

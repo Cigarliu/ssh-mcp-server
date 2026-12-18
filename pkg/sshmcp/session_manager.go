@@ -2,14 +2,14 @@ package sshmcp
 
 import (
 	"fmt"
+	"net"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
-	"net"
-	"os"
-	"strings"
 )
 
 // ManagerConfig represents the session manager configuration
@@ -67,6 +67,9 @@ func NewSessionManager(config ManagerConfig) *SessionManager {
 	if config.ConnectTimeout <= 0 {
 		config.ConnectTimeout = 30 * time.Second
 	}
+	if config.CleanupInterval <= 0 {
+		config.CleanupInterval = time.Minute
+	}
 	if config.DefaultPort == 0 {
 		config.DefaultPort = 22
 	}
@@ -83,7 +86,8 @@ func NewSessionManager(config ManagerConfig) *SessionManager {
 	return sm
 }
 
-func (sm *SessionManager) DefaultPort() int          { return sm.config.DefaultPort }
+func (sm *SessionManager) DefaultPort() int { return sm.config.DefaultPort }
+
 func (sm *SessionManager) JumpHost(id string) string { return sm.config.JumpHosts[id] }
 
 // CreateSession creates a new SSH session
@@ -160,6 +164,9 @@ func (sm *SessionManager) CreateSessionWithCommit(host string, port int, usernam
 			return nil, fmt.Errorf("privileged IDs require an existing, locally provisioned profile")
 		}
 		opts.SudoPassword = os.Getenv(key)
+		if strings.ContainsAny(opts.SudoPassword, "\n\r") {
+			return nil, fmt.Errorf("invalid managed sudo credential")
+		}
 	}
 	opts.KnownHosts = sm.config.KnownHosts
 	opts.KeepAlive = sm.config.KeepAlive
@@ -195,6 +202,17 @@ func (sm *SessionManager) CreateSessionWithCommit(host string, port int, usernam
 		AuthConfig: &AuthConfig{SudoPassword: opts.SudoPassword}, // 保存认证配置（包含sudo密码）
 	}
 
+	lease, err := sm.announce(alias)
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	session.activity = lease
+	defer func() {
+		if pending && lease != nil {
+			lease.Close()
+		}
+	}()
 	if commit != nil {
 		if err := commit(); err != nil {
 			client.Close()
@@ -270,6 +288,9 @@ func (sm *SessionManager) removeSession(sessionID string, cleanupAt time.Time) e
 	sm.sessions.Delete(sessionID)
 	session.mu.Unlock()
 
+	if session.activity != nil {
+		_ = session.activity.Close()
+	}
 	for _, f := range session.forwards {
 		f.stop()
 	}

@@ -4,15 +4,16 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"github.com/stretchr/testify/require"
-	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestV2EditConcurrent(t *testing.T) {
@@ -75,6 +76,7 @@ func TestV2EditConcurrent(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, after, check)
 }
+
 func TestV2Document(t *testing.T) {
 	for _, enc := range []string{"utf-8", "utf-8-bom", "utf-16le", "utf-16be"} {
 		d := document{encoding: enc}
@@ -92,6 +94,7 @@ func TestV2Document(t *testing.T) {
 	_, e := decodeDocument([]byte{0, 1})
 	require.Error(t, e)
 }
+
 func TestV2Sync(t *testing.T) {
 	t.Chdir(t.TempDir())
 	s := fileSession(t)
@@ -158,6 +161,7 @@ func TestV2Sync(t *testing.T) {
 	_, e = s.UploadFile("src/a", "too-large", false, false)
 	require.ErrorContains(t, e, "FILE_TOO_LARGE")
 }
+
 func TestV2HostVerification(t *testing.T) {
 	create := func() ssh.PublicKey {
 		pub, _, e := ed25519.GenerateKey(rand.Reader)
@@ -177,6 +181,7 @@ func TestV2HostVerification(t *testing.T) {
 		require.ErrorContains(t, cb(addr.String(), addr, other), "HOST_KEY_MISMATCH")
 	}
 }
+
 func TestV2Buffer(t *testing.T) {
 	var b outputBuffer
 	for i := 0; i < 1024; i++ {
@@ -187,4 +192,37 @@ func TestV2Buffer(t *testing.T) {
 	require.True(t, cut)
 	require.True(t, strings.HasSuffix(out, "last error"))
 	require.Less(t, len(out), 132000)
+}
+
+func TestV2Activity(t *testing.T) {
+	sm := &SessionManager{config: ManagerConfig{LockBase: filepath.Join(t.TempDir(), "db")}}
+	a, e := sm.announce("profile")
+	require.NoError(t, e)
+	b, e := sm.announce("profile")
+	require.NoError(t, e)
+	active, e := sm.SharedActivity("profile")
+	require.NoError(t, e)
+	require.True(t, active)
+	require.NoError(t, a.Close())
+	active, e = sm.SharedActivity("profile")
+	require.NoError(t, e)
+	require.True(t, active)
+	require.NoError(t, b.Close())
+	active, e = sm.SharedActivity("profile")
+	require.NoError(t, e)
+	require.False(t, active)
+}
+
+func TestV2CheckedUpload(t *testing.T) {
+	t.Chdir(t.TempDir())
+	s := fileSession(t)
+	require.NoError(t, os.WriteFile("local", []byte("new"), 0600))
+	require.NoError(t, os.WriteFile("dest", []byte("changed"), 0600))
+	_, e := s.UploadChecked(t.Context(), "local", "dest", false, true, revision([]byte("old")))
+	require.ErrorContains(t, e, "VERSION_CONFLICT")
+	v, e := os.ReadFile("dest")
+	require.NoError(t, e)
+	require.Equal(t, "changed", string(v))
+	_, e = s.UploadChecked(t.Context(), "local", "dest", false, true, revision(v))
+	require.NoError(t, e)
 }

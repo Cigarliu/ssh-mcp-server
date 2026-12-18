@@ -34,6 +34,10 @@ def test(d):
     target.write_bytes(original)
     path = {"path": str(target)}
     read = q.ok(a, "remote_read", **path)
+    profiles = q.rpc(b, "tools/call", {"name": "connection_list",
+                      "arguments": {"compact": True, "include_shared": True}}, 10)
+    lab = next(p for p in profiles["structuredContent"]["connections"] if p["connection_id"] == "lab")
+    assert lab["active_on_machine"] and not lab["active"], lab
     assert read["line_ending"] == "CRLF" and read["encoding"] == "utf-8-bom"
     args = dict(**path, expected_revision=read["revision"],
                 edits=[dict(old_text="hello", new_text="edited")])
@@ -60,6 +64,17 @@ def test(d):
     if os.environ.get("SSHMCP_TEST_REAL_SUDO") == "1":
         assert guard["structuredContent"]["stdout"].strip() == "0", guard
         print("real non-interactive sudo id -u: pass")
+        # Even if sudo does not prompt, the payload must see EOF on stdin.
+        os.environ["SSHMCP_DUMMY_SUDO"] = "fixture-only-sentinel"
+        config["ssh"]["sudo_password_env"] = {"lab": "SSHMCP_DUMMY_SUDO"}
+        q.cfg.write_text(json.dumps(config))
+        managed = q.start()
+        response = q.ok(managed, "ssh_exec", command="if read -r line; then exit 7; fi; id -u", sudo=True)
+        assert response["stdout"].strip() == "0" and "fixture-only" not in str(response)
+        q.close(managed)
+        del config["ssh"]["sudo_password_env"]
+        q.cfg.write_text(json.dumps(config))
+        print("real NOPASSWD with managed test secret and payload EOF: pass")
     else:
         assert guard.get("isError") and "SUDO_UNAVAILABLE" in str(guard), guard
     q.ok(a, "ssh_exec", command="printf private-sentinel", sensitive=True)

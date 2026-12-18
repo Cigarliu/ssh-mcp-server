@@ -59,6 +59,7 @@ type AuthConfig struct {
 
 // Session represents an SSH session
 type Session struct {
+	activity io.Closer
 	// 基本信息
 	ID       string       `json:"session_id"`
 	Alias    string       `json:"alias,omitempty"` // 会话别名，简短易记的标识符
