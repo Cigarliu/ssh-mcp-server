@@ -1,0 +1,143 @@
+name: Publish SSH MCP 2.0 RC2
+on:
+  push:
+    branches: ["release/v2.0.0-rc.2"]
+    paths: [".github/workflows/publish-rc2.yml"]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: "45934afbe71e7337a9bc497873572b66f05c0b9f"
+  TAG: "v2.0.0-rc.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: amd64
+            sha256: "a4f421396a4df39874c234e95c94782a8185ce44934ef0e80b214155d1a42fec"
+          - goos: darwin
+            goarch: arm64
+            sha256: "d741455204017aa6812de6ccc4913d357ba05e8b993423676fd0f9a596fc45d2"
+          - goos: linux
+            goarch: amd64
+            sha256: "6262f160fd6bfd0d5d4908a66028055d4029f1f6d9317788e4c31dd328a7532b"
+          - goos: linux
+            goarch: arm64
+            sha256: "792950efb05b6d1ac7d852f6cf34d75496f27fdd725d7496dc03fa96968648c1"
+          - goos: windows
+            goarch: amd64
+            sha256: "e85e7c83d6b37bf17bf24468b615132d914f0aa2df0811f554e3e0e8cfb200c3"
+          - goos: windows
+            goarch: arm64
+            sha256: "3f7cb428bc2e44d99260cc3841b4cfd843e0ede571b267e69afdd1cf8718ecb4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.12'
+      - name: Reproduce the tested binary and verify its SHA-256
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          EXPECTED: ${{ matrix.sha256 }}
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          version="${TAG#v}"
+          name="sshmcp_${version}_${GOOS}_${GOARCH}"
+          exe=sshmcp
+          if [ "$GOOS" = windows ]; then exe=sshmcp.exe; fi
+          mkdir -p "dist/$name"
+          go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/cigar/sshmcp/internal/buildinfo.Version=$version" -o "dist/$name/$exe" ./cmd/server
+          cp README.md README.zh-CN.md QA.md SECURITY.md LICENSE config.example.yaml "dist/$name/"
+          cp -r docs "dist/$name/"
+          cd "dist/$name"
+          printf '%s  %s\n' "$EXPECTED" "$exe" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cd ..
+          if [ "$GOOS" = windows ]; then
+            zip -qr "$name.zip" "$name"
+            unzip -tq "$name.zip"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            tar -tzf "$name.tar.gz"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sshmcp-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: sshmcp-*
+          merge-multiple: true
+      - name: Check all six packages
+        run: |
+          set -euo pipefail
+          cd dist
+          test "$(find . -type f | wc -l)" -eq 6
+          for arch in amd64 arm64; do
+            test -s "sshmcp_${TAG#v}_windows_${arch}.zip"
+            for os in linux darwin; do
+              test -s "sshmcp_${TAG#v}_${os}_${arch}.tar.gz"
+            done
+          done
+          sha256sum *.tar.gz *.zip | tee SHA256SUMS
+      - name: Publish the candidate without replacing the stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/matching-refs/tags/$TAG" --jq 'length')" = 0
+          cat > notes.md <<'NOTES'
+          Single-file executables for Windows, Linux and macOS on x64 and ARM64. Windows uses ZIP. Linux and macOS use tar.gz. Compare your archive with the attached SHA256SUMS before extracting.
+
+          ### SSH verification inside the server
+
+          - First connections to unknown hosts are remembered automatically. IDE processes using the same state database share one record per host and port. SSH MCP leaves OpenSSH files untouched.
+          - When multiple host keys are available, SSH MCP can negotiate another trusted algorithm before authentication. Changed identities remain blocked. No commands are replayed.
+          - Agent tools report a blocked connection, timeout or unreachable target without fingerprint values, local repair instructions or raw handshake errors.
+
+          **Upgrade** — Stop all older processes, back up the configuration and state database, and replace the executable in each IDE. If no policy is configured, RC2 uses `accept-new`, including upgrades. First contact assumes a trustworthy network. For sensitive hosts, configure `host_key_policy: strict` under `ssh` and provision verified public keys or pins before use.
+
+          **升级提示** — 关闭旧进程，备份配置和状态库，统一替换各 IDE 使用的单文件程序。RC2 默认自动记住首次连接的主机密钥，共用同一状态库即可跨 IDE 复用。密钥冲突仍会拦截，Agent 无需查找或修改本机文件。首次连接存在冒充风险，敏感主机请提前在 `ssh` 下设置 `host_key_policy: strict` 并配置已核实的密钥。
+
+          [中文指南](https://github.com/Cigarliu/ssh-mcp-server/blob/v2.0.0-rc.2/README.zh-CN.md) · [English](https://github.com/Cigarliu/ssh-mcp-server/blob/v2.0.0-rc.2/README.md) · [QA](https://github.com/Cigarliu/ssh-mcp-server/blob/v2.0.0-rc.2/QA.md) · [Changes](https://github.com/Cigarliu/ssh-mcp-server/compare/v2.0.0-rc.1...v2.0.0-rc.2)
+          NOTES
+          gh release create "$TAG" dist/* --repo "$repo" --target "$SOURCE_SHA" --title "SSH MCP 2.0 RC2" --prerelease --latest=false --notes-file notes.md
+      - name: Download published assets and verify archive and executable checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D check
+          cd check
+          cmp SHA256SUMS ../dist/SHA256SUMS
+          sha256sum -c SHA256SUMS
+          for file in *.zip; do unzip -q "$file"; done
+          for file in *.tar.gz; do tar -xzf "$file"; done
+          for dir in sshmcp_*/; do (cd "$dir" && sha256sum -c SHA256SUMS); done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE_SHA"
