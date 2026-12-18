@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Cigarliu/ssh-mcp-server/releases/tag/v2.0.0-rc.1"><strong>下载 2.0 RC1</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/Cigarliu/ssh-mcp-server/releases/tag/v2.0.0-rc.2"><strong>下载 2.0 RC2</strong></a> &nbsp; · &nbsp;
   <a href="#快速开始">接入</a> &nbsp; · &nbsp;
   <a href="#工具指南">工具</a> &nbsp; · &nbsp;
   <a href="README.md"><strong>English</strong></a>
@@ -34,17 +34,19 @@
 
 | 系统 | x64 · AMD64 | ARM64 |
 | --- | --- | --- |
-| **Windows** | [x64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_amd64.zip) | [ARM64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_windows_arm64.zip) |
-| **macOS** | [Intel · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_amd64.tar.gz) | [Apple silicon · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_darwin_arm64.tar.gz) |
-| **Linux** | [x64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_amd64.tar.gz) | [ARM64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/sshmcp_2.0.0-rc.1_linux_arm64.tar.gz) |
+| **Windows** | [x64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_windows_amd64.zip) | [ARM64 · ZIP](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_windows_arm64.zip) |
+| **macOS** | [Intel · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_darwin_amd64.tar.gz) | [Apple silicon · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_darwin_arm64.tar.gz) |
+| **Linux** | [x64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_linux_amd64.tar.gz) | [ARM64 · tar.gz](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/sshmcp_2.0.0-rc.2_linux_arm64.tar.gz) |
 
-[SHA256SUMS](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.1/SHA256SUMS) · [全部版本](https://github.com/Cigarliu/ssh-mcp-server/releases) · [1.0.6 版文档](https://github.com/Cigarliu/ssh-mcp-server/tree/v1.0.6)
+[SHA256SUMS](https://github.com/Cigarliu/ssh-mcp-server/releases/download/v2.0.0-rc.2/SHA256SUMS) · [全部版本](https://github.com/Cigarliu/ssh-mcp-server/releases) · [1.0.6 版文档](https://github.com/Cigarliu/ssh-mcp-server/tree/v1.0.6)
 
-**从 1.x 升级**时，先关闭各个 IDE 的旧进程，备份 `~/.sshmcp` 和自定义状态库，再统一切换程序。以下说明适用于 **2.0 RC1 预发布版**。
+**从 1.x 或 RC1 升级**时，先关闭各个 IDE 的旧进程，备份 `~/.sshmcp` 和自定义状态库，再统一切换程序。以下说明适用于 **2.0 RC2 预发布版**。
 
 ### 2. 在本机保存连接
 
-通过可信渠道核对 SSH 主机指纹，将对应的主机公钥加入 `~/.ssh/known_hosts`。把下面的配置保存为 `~/.sshmcp/config.yaml`，Windows 对应 `%USERPROFILE%\.sshmcp\config.yaml`。替换主机名、用户名和私钥路径，建议使用权限受限的专用账户。
+**首次连接**时，RC2 默认启用 `accept-new`。首次遇到未知主机和端口时，SSHMCP 自动在本地状态库中记住密钥指纹。如果首次连接被冒充，可能记住错误的密钥。在不可信网络中，请预先在配置文件的 `ssh` 节点下设置 `host_key_policy: strict` 并配置独立核实过的主机公钥或固定指纹。
+
+把下面的配置保存为 `~/.sshmcp/config.yaml`，Windows 对应 `%USERPROFILE%\.sshmcp\config.yaml`。替换主机名、用户名和私钥路径，建议使用权限受限的专用账户。
 
 ```yaml
 hosts:
@@ -225,7 +227,9 @@ args = ['-config', 'C:\Users\you\.sshmcp\config.yaml']
 
 启动时仅导入 YAML 中尚未登记的档案。已有 ID 的目标或凭据发生冲突会中止启动。共用本地数据库的进程之间会协调写入，其他电脑和直接执行的 Shell 命令仍可能同时修改文件。
 
-按 `主机名:端口` 在 `ssh.pins` 中设置的可信 SHA-256 指纹优先级最高。其后依次为 `ssh.known_hosts`、`SSHMCP_KNOWN_HOSTS` 和默认主机密钥文件。指纹异常变化时应通过独立渠道核实。[安全说明](SECURITY.md)
+主机身份由 SSHMCP 内部校验。共用同一状态库的 IDE 自动复用首次信任记录，程序不会改写 OpenSSH 文件。优先使用 `ssh.pins` 中按 `主机名:端口` 配置的 SHA-256 指纹。未设置固定指纹时，依次选择 `ssh.known_hosts`、`SSHMCP_KNOWN_HOSTS` 或 `~/.ssh/known_hosts`。严格模式不采用自动记住的指纹。
+
+如果主机提供多种密钥，SSHMCP 可在身份认证前自动协商另一种受信算法。真正的密钥冲突仍会阻止连接。设备重装后，请通过独立渠道确认新密钥，在本地配置可信公钥或固定指纹。Agent 只收到简短的状态，不会拿到指纹或本地修复步骤。前台命令的超时预算包含建连时间。[安全说明](SECURITY.md)
 
 ## 构建与测试
 

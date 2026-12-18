@@ -102,3 +102,27 @@ state:
 		t.Fatalf("invalid settings: %v", v.SSH.Pins)
 	}
 }
+
+func TestHostKeyPolicy(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"ssh: {}", "accept-new"},
+		{"ssh: {host_key_policy: strict}", "strict"},
+		{"ssh: {host_key_policy: accept-new}", "accept-new"},
+		{"ssh: {host_key_policy: off}", ""},
+		{"ssh: {host_key_policy: trust-all}", ""},
+		{"ssh: {pins: {'example.org:22': ''}}", ""},
+	} {
+		config := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(config, []byte(tc.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(config)
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("should reject %s", tc.input)
+			}
+		} else if err != nil || cfg.SSH.HostKeyPolicy != tc.want {
+			t.Errorf("unexpected policy for %s: %v", tc.input, err)
+		}
+	}
+}

@@ -135,7 +135,7 @@ func (s *Server) handleTask(ctx context.Context, _ *mcp.CallToolRequest, args ma
 	if op != "list" && !jobPattern.MatchString(id) {
 		return terminalError(fmt.Errorf("valid task_id required"))
 	}
-	session, fail := s.activeSSHSession(stringArg(args, "connection_id"))
+	session, fail := s.activeSSHSession(ctx, stringArg(args, "connection_id"))
 	if fail != nil {
 		return fail, nil, nil
 	}

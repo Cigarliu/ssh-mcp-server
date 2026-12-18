@@ -134,7 +134,7 @@ func (hm *HostManager) GetHost(name string) (HostConfig, error) {
 
 	host, ok := hm.hosts[name]
 	if !ok {
-		return HostConfig{}, fmt.Errorf("host '%s' not found", name)
+		return HostConfig{}, fmt.Errorf("%w: %q", state.ErrProfileMissing, name)
 	}
 
 	return host, nil

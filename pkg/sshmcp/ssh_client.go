@@ -2,6 +2,7 @@ package sshmcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -10,11 +11,20 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // CreateSSHClient creates an SSH client with the given parameters
 func CreateSSHClient(host string, port int, username string, authConfig *AuthConfig, timeout time.Duration) (*ssh.Client, error) {
+	return createSSHClient(context.Background(), host, port, username, authConfig, timeout)
+}
+
+func createSSHClient(parent context.Context, host string, port int, username string, authConfig *AuthConfig, timeout time.Duration) (*ssh.Client, error) {
+	ctx := parent
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, timeout)
+		defer cancel()
+	}
 	authMethods, err := authConfig.AuthMethod()
 	if err != nil {
 		return nil, fmt.Errorf("create auth method: %w", err)
@@ -52,51 +62,55 @@ func CreateSSHClient(host string, port int, username string, authConfig *AuthCon
 
 	addr := sshAddress(host, port)
 
-	// 建立TCP连接（手动建立以便设置 keepalive）
-	var conn net.Conn
-	if authConfig.Jump != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		conn, err = authConfig.Jump.DialContext(ctx, "tcp", addr)
-	} else {
-		conn, err = net.DialTimeout("tcp", addr, timeout)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("dial TCP server %s: %w", addr, err)
-	}
-
-	// 启用 TCP Keepalive（层 1 保活）
-	if tcpConn, ok := conn.(*net.TCPConn); ok {
-		tcpConn.SetKeepAlive(true)
-		if authConfig.KeepAlive > 0 {
-			_ = tcpConn.SetKeepAlivePeriod(authConfig.KeepAlive)
+	// A rejected host key precedes user authentication. Only retry this
+	// precise negotiation failure, never authentication or the user command.
+	var first *HostKeyError
+	for {
+		client, err := handshake(ctx, addr, authConfig, config)
+		if err == nil {
+			return client, nil
 		}
+		var rejected *HostKeyError
+		if !errors.As(err, &rejected) || len(rejected.alternatives) == 0 {
+			if first != nil {
+				return nil, first
+			}
+			return nil, err
+		}
+		if first == nil {
+			first = rejected
+		}
+		if config.HostKeyAlgorithms != nil && len(rejected.alternatives) >= len(config.HostKeyAlgorithms) {
+			return nil, first
+		}
+		config.HostKeyAlgorithms = rejected.alternatives
 	}
+}
 
-	// 在 TCP 连接上建立 SSH 连接
-	if timeout > 0 {
-		_ = conn.SetDeadline(time.Now().Add(timeout))
-	}
-	// Direct-tcpip channels may not support socket deadlines.
-	var timer *time.Timer
-	if timeout > 0 {
-		timer = time.AfterFunc(timeout, func() { conn.Close() })
-	}
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
-	if timer != nil {
-		timer.Stop()
-	}
-	if timeout > 0 {
-		_ = conn.SetDeadline(time.Time{})
+func handshake(ctx context.Context, addr string, auth *AuthConfig, config *ssh.ClientConfig) (*ssh.Client, error) {
+	var conn net.Conn
+	var err error
+	if auth.Jump != nil {
+		conn, err = auth.Jump.DialContext(ctx, "tcp", addr)
+	} else {
+		dialer := net.Dialer{KeepAlive: auth.KeepAlive}
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
-		conn.Close()
+		return nil, fmt.Errorf("dial SSH: %w", err)
+	}
+	// Jump-host channels need explicit close because they may ignore deadlines.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	if !stop() || ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		_ = conn.Close()
 		return nil, fmt.Errorf("create SSH connection: %w", err)
 	}
-
-	client := ssh.NewClient(sshConn, chans, reqs)
-
-	return client, nil
+	return ssh.NewClient(sshConn, chans, reqs), nil
 }
 
 func sshAddress(host string, port int) string {
@@ -208,36 +222,4 @@ func expandHome(p string) string {
 		}
 	}
 	return p
-}
-
-// Trust is selected by local configuration only, never by tool arguments.
-func verifier(ac *AuthConfig) (ssh.HostKeyCallback, error) {
-	if ac.HostPin != "" {
-		return func(_ string, _ net.Addr, k ssh.PublicKey) error {
-			if ssh.FingerprintSHA256(k) != ac.HostPin {
-				return fmt.Errorf("HOST_KEY_MISMATCH: pinned host fingerprint changed")
-			}
-			return nil
-		}, nil
-	}
-	name := ac.KnownHosts
-	if name == "" {
-		name = os.Getenv("SSHMCP_KNOWN_HOSTS")
-	}
-	if name == "" {
-		name = "~/.ssh/known_hosts"
-	}
-	verify, err := knownhosts.New(expandHome(name))
-	if err != nil {
-		return nil, fmt.Errorf("HOST_KEY_UNAVAILABLE: configure a readable ssh.known_hosts or trusted fingerprint")
-	}
-	return func(host string, addr net.Addr, k ssh.PublicKey) error {
-		if e := verify(host, addr, k); e != nil {
-			if ke, ok := e.(*knownhosts.KeyError); ok && len(ke.Want) == 0 {
-				return fmt.Errorf("HOST_KEY_UNKNOWN: verify %s independently and add it to known_hosts", ssh.FingerprintSHA256(k))
-			}
-			return fmt.Errorf("HOST_KEY_MISMATCH: verify the host identity outside the agent")
-		}
-		return nil
-	}, nil
 }

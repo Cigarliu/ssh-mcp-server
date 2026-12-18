@@ -1,6 +1,8 @@
 package sshmcp
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 // ManagerConfig represents the session manager configuration
 type ManagerConfig struct {
+	HostKeys                                   HostKeyStore
 	SudoPasswordEnv                            map[string]string
 	DefaultPort                                int
 	ConnectTimeout, KeepAlive, TransferTimeout time.Duration
@@ -136,6 +139,11 @@ func (sm *SessionManager) reserve(host, alias string) (string, error) {
 // CreateSessionWithCommit makes a session visible only after authentication,
 // and durable profile registration have all succeeded.
 func (sm *SessionManager) CreateSessionWithCommit(host string, port int, username string, authConfig *AuthConfig, alias string, commit func() error) (*Session, error) {
+	return sm.OpenSession(context.Background(), host, port, username, authConfig, alias, commit)
+}
+
+// OpenSession observes the requesting client's cancellation during the SSH handshake.
+func (sm *SessionManager) OpenSession(ctx context.Context, host string, port int, username string, authConfig *AuthConfig, alias string, commit func() error) (*Session, error) {
 	alias, err := sm.reserve(host, alias)
 	if err != nil {
 		return nil, err
@@ -169,10 +177,19 @@ func (sm *SessionManager) CreateSessionWithCommit(host string, port int, usernam
 		}
 	}
 	opts.KnownHosts = sm.config.KnownHosts
+	opts.HostKeys = sm.config.HostKeys
 	opts.KeepAlive = sm.config.KeepAlive
-	opts.HostPin = sm.config.Pins[strings.ToLower(net.JoinHostPort(host, fmt.Sprint(port)))]
-	client, err := CreateSSHClient(host, port, username, &opts, sm.config.ConnectTimeout)
+	address := net.JoinHostPort(host, fmt.Sprint(port))
+	opts.HostPin = sm.config.Pins[strings.ToLower(address)]
+	if opts.HostPin == "" {
+		opts.HostPin = sm.config.Pins[hostEndpoint(address)]
+	}
+	client, err := createSSHClient(ctx, host, port, username, &opts, sm.config.ConnectTimeout)
 	if err != nil {
+		var rejected *HostKeyError
+		if errors.As(err, &rejected) && sm.config.Logger != nil {
+			sm.config.Logger.Warn().Str("connection_id", alias).Str("reason", rejected.Code).Msg("SSH identity check blocked")
+		}
 		return nil, fmt.Errorf("create SSH client: %w", err)
 	}
 	// SFTP is acquired lazily. A shell-only device is a valid SSH endpoint.

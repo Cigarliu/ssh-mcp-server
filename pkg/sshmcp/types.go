@@ -46,6 +46,7 @@ const (
 
 // AuthConfig represents authentication configuration
 type AuthConfig struct {
+	HostKeys     HostKeyStore  `json:"-"`
 	KnownHosts   string        `json:"-"`
 	HostPin      string        `json:"-"`
 	Jump         *ssh.Client   `json:"-"`

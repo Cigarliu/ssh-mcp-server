@@ -16,6 +16,8 @@ const defaultConfig = `# SSH MCP Server Configuration
 # Generated automatically on first run
 
 ssh:
+  # accept-new stores the first host key locally. Use strict for preverified hosts only.
+  host_key_policy: accept-new
   default_port: 22
   timeout: 30s
   keepalive_interval: 30s
@@ -70,6 +72,7 @@ type Config struct {
 
 // SSHConfig represents the SSH configuration
 type SSHConfig struct {
+	HostKeyPolicy     string            `mapstructure:"host_key_policy"`
 	SudoPasswordEnv   map[string]string `mapstructure:"sudo_password_env"`
 	KnownHosts        string            `mapstructure:"known_hosts"`
 	Pins              map[string]string `mapstructure:"-"`
@@ -177,6 +180,16 @@ func LoadConfigWithPath(configPath string) (*Config, string, error) {
 	}
 	// Viper flattens dotted map keys when unmarshalling. Read endpoint keys intact.
 	config.SSH.Pins = v.GetStringMapString("ssh.pins")
+	switch config.SSH.HostKeyPolicy {
+	case "accept-new", "strict":
+	default:
+		return nil, "", fmt.Errorf("ssh.host_key_policy must be accept-new or strict")
+	}
+	for _, pin := range config.SSH.Pins {
+		if pin == "" {
+			return nil, "", fmt.Errorf("empty ssh.pins entry")
+		}
+	}
 	if config.State.DatabasePath == "" {
 		homeDir, err := os.UserHomeDir()
 		if err != nil {
@@ -242,6 +255,7 @@ func isConfigNotFound(err error) bool {
 
 // setDefaults sets the default configuration values.
 func setDefaults(v *viper.Viper) {
+	v.SetDefault("ssh.host_key_policy", "accept-new")
 	v.SetDefault("ssh.known_hosts", "")
 	v.SetDefault("ssh.default_port", 22)
 	v.SetDefault("ssh.timeout", "30s")

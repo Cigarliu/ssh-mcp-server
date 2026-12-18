@@ -64,13 +64,10 @@ func terminalDimension(name string, value float64, defaultValue, maximum uint16)
 	return uint16(value), nil
 }
 
-func (s *Server) activeSSHSession(connectionID string) (*sshmcp.Session, *mcp.CallToolResult) {
-	session, err := s.resolve(connectionID)
+func (s *Server) activeSSHSession(ctx context.Context, connectionID string) (*sshmcp.Session, *mcp.CallToolResult) {
+	session, err := s.resolve(ctx, connectionID)
 	if err != nil {
-		return nil, &mcp.CallToolResult{
-			Content: textContent(fmt.Sprintf("Connection not found: %v\nHint: Use connection_list to see active connections", err)),
-			IsError: true,
-		}
+		return nil, connectionFailure(err)
 	}
 	return session, nil
 }
@@ -84,7 +81,7 @@ func (s *Server) handleSFTPTransfer(ctx context.Context, _ *mcp.CallToolRequest,
 	if failure := checkRemotePath(args, "remote_path", false); failure != nil {
 		return failure, nil, nil
 	}
-	session, failure := s.activeSSHSession(stringArg(args, "connection_id"))
+	session, failure := s.activeSSHSession(ctx, stringArg(args, "connection_id"))
 	if failure != nil {
 		return failure, nil, nil
 	}
@@ -134,7 +131,7 @@ func transferResponse(op, local, remote string, result *sshmcp.FileTransferResul
 }
 
 // handleSFTPManage performs one task-oriented remote path operation.
-func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) handleSFTPManage(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	operation := stringArg(args, "operation")
 	if operation != "stat" && operation != "rename" && operation != "list" && operation != "mkdir" && operation != "delete" {
 		return &mcp.CallToolResult{Content: textContent("expected list, stat, mkdir, rename, or delete"), IsError: true}, nil, nil
@@ -142,7 +139,7 @@ func (s *Server) handleSFTPManage(_ context.Context, _ *mcp.CallToolRequest, arg
 	if failure := checkRemotePath(args, "remote_path", operation == "list"); failure != nil {
 		return failure, nil, nil
 	}
-	session, failure := s.activeSSHSession(stringArg(args, "connection_id"))
+	session, failure := s.activeSSHSession(ctx, stringArg(args, "connection_id"))
 	if failure != nil {
 		return failure, nil, nil
 	}

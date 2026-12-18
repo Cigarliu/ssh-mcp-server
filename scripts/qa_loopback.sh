@@ -37,6 +37,7 @@ CONFIG
 pid=$!
 sleep .35
 kill -0 "$pid"
+timeout 60 python3 scripts/qa_connection.py "$binary"
 timeout 90 python3 scripts/qa_stdio.py "$binary"
 timeout 90 python3 scripts/qa_v2.py "$binary"
 

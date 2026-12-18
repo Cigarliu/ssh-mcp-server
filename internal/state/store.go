@@ -125,6 +125,12 @@ func (s *Store) initialize() error {
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS ssh_host_keys (
+			endpoint TEXT PRIMARY KEY,
+			algorithm TEXT NOT NULL,
+			fingerprint TEXT NOT NULL,
+			first_seen INTEGER NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS execution_history (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			connection_id TEXT NOT NULL,
